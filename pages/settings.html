@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Pengaturan - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="settings">
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="app-main app-main--narrow" id="main">
+      <header class="page-header page-header--center">
+        <a class="icon-btn back hide-desktop" href="profile.html" aria-label="Kembali"><i data-icon="chevron-left" data-size="24"></i></a>
+        <h1>Pengaturan</h1>
+      </header>
+      <a class="card settings-user" href="profile.html" style="text-decoration:none">
+        <span class="avatar" id="settings-avatar">P</span>
+        <span class="menu-text"><strong id="settings-name">-</strong><small id="settings-email">-</small></span>
+        <i data-icon="chevron-right"></i>
+      </a>
+      <nav class="settings-list" aria-label="Pengaturan">
+          <a class="settings-row" href="profile.html"><i data-icon="user" data-size="22"></i><span class="label">Profil Saya</span><i data-icon="chevron-right"></i></a>
+          <button type="button" class="settings-row" id="open-security"><i data-icon="shield-check" data-size="22"></i><span class="label">Keamanan</span><i data-icon="chevron-right"></i></button>
+          <button type="button" class="settings-row" id="open-notifications"><i data-icon="bell" data-size="22"></i><span class="label">Notifikasi</span><i data-icon="chevron-right"></i></button>
+          <a class="settings-row" href="payment.html"><i data-icon="credit-card" data-size="22"></i><span class="label">Metode Pembayaran</span><i data-icon="chevron-right"></i></a>
+          <button type="button" class="settings-row" id="open-help"><i data-icon="circle-help" data-size="22"></i><span class="label">Bantuan &amp; FAQ</span><i data-icon="chevron-right"></i></button>
+          <button type="button" class="settings-row" id="open-about"><i data-icon="info" data-size="22"></i><span class="label">Tentang Papay</span><i data-icon="chevron-right"></i></button>
+      </nav>
+      <button type="button" class="btn btn-danger-soft btn-lg btn-block logout-btn" data-logout><i data-icon="log-out" data-size="22"></i> Logout</button>
+    </main>
+  </div>
+  <nav class="bottom-nav" id="bottom-nav"></nav>
+</body>
+</html>

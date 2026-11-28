@@ -1,0 +1,84 @@
+/* Papay — welcome and authentication screens */
+.auth {
+  position: relative;
+  min-height: 100vh; min-height: 100dvh;
+  display: flex;
+  overflow: hidden;
+  background: #fff;
+}
+
+/* Decorative soft-blue shapes like the reference */
+.auth-panel { position: relative; overflow: hidden; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 56px 28px 96px; isolation: isolate; }
+.auth-panel::before, .auth-panel::after, .auth-blob {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+}
+.auth-panel::before { /* top-right blob */
+  top: -70px; right: -90px; width: 230px; height: 260px;
+  border-radius: 48% 52% 40% 60% / 55% 45% 55% 45%;
+  background: linear-gradient(160deg, #EAF2FF, #D8E7FF);
+}
+.auth-blob { /* left middle blob */
+  left: -70px; top: 46%; width: 120px; height: 190px;
+  border-radius: 40% 60% 60% 40% / 50% 50% 50% 50%;
+  background: linear-gradient(180deg, #E1ECFF, #EEF4FF);
+}
+.auth-panel::after { /* bottom wave */
+  left: -10%; right: -10%; bottom: -40px; height: 140px;
+  border-radius: 55% 45% 0 0 / 70% 60% 0 0;
+  background: linear-gradient(90deg, #E8F1FF 0%, #CFE1FF 55%, #6FA6F5 100%);
+  transform: rotate(-4deg);
+  opacity: .9;
+}
+
+.auth-inner { width: 100%; max-width: 380px; display: flex; flex-direction: column; }
+.brand { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.brand .logo-mark { filter: drop-shadow(0 10px 18px rgba(23, 105, 232, .25)); }
+.brand-name { margin-top: 10px; font-size: 46px; line-height: 1.05; font-weight: 800; color: var(--navy); letter-spacing: -0.02em; }
+.brand-tagline { margin-top: 14px; font-size: 16px; color: var(--ink); line-height: 1.45; }
+.brand--sm .brand-name { font-size: 40px; }
+.brand--sm .brand-tagline { margin-top: 10px; font-size: 15px; }
+
+.auth-actions { display: flex; flex-direction: column; gap: 14px; margin-top: 44px; }
+.auth-form { margin-top: 28px; display: flex; flex-direction: column; gap: 14px; }
+.auth-form .btn-primary { margin-top: 6px; }
+.auth-foot { margin-top: 18px; text-align: center; font-size: 14px; color: var(--ink); }
+.auth-foot a { font-weight: 700; }
+.auth-row { display: flex; justify-content: flex-end; margin-top: -4px; }
+.auth-row a { font-size: 13.5px; font-weight: 600; }
+.auth-back { position: absolute; top: 16px; left: 12px; z-index: 2; }
+.auth-title { margin-top: 26px; font-size: 22px; font-weight: 800; text-align: center; }
+.auth-sub { margin-top: 6px; text-align: center; color: var(--muted); font-size: 14.5px; }
+.auth-note { margin-top: 26px; font-size: 12px; text-align: center; color: var(--muted); }
+
+.pw-meter { display: flex; align-items: center; gap: 8px; }
+.pw-meter .bars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; flex: 1; }
+.pw-meter .bars span { height: 4px; border-radius: 4px; background: var(--line); transition: background .2s; }
+.pw-meter-label { font-size: 12px; color: var(--muted); min-width: 72px; text-align: right; }
+.pw-meter[data-score="1"] .bars span:nth-child(-n+1) { background: var(--red); }
+.pw-meter[data-score="2"] .bars span:nth-child(-n+2) { background: var(--amber); }
+.pw-meter[data-score="3"] .bars span:nth-child(-n+3) { background: var(--blue-500); }
+.pw-meter[data-score="4"] .bars span { background: var(--green); }
+
+/* Desktop: brand art panel on the left */
+.auth-art { display: none; }
+@media (min-width: 960px) {
+  .auth { background: var(--page); }
+  .auth-art {
+    display: flex; flex-direction: column; justify-content: space-between;
+    width: 46%; max-width: 620px; padding: 48px 56px;
+    background: var(--grad-card); color: #fff; position: relative; overflow: hidden;
+  }
+  .auth-art::before, .auth-art::after { content: ""; position: absolute; border-radius: 50%; background: rgba(255,255,255,.08); }
+  .auth-art::before { width: 420px; height: 420px; right: -160px; top: -120px; }
+  .auth-art::after { width: 300px; height: 300px; left: -120px; bottom: -100px; }
+  .art-brand { display: flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 800; position: relative; z-index: 1; }
+  .art-brand .logo-mark { background: #fff; border-radius: 14px; padding: 6px; }
+  .art-copy { position: relative; z-index: 1; }
+  .art-copy h2 { color: #fff; font-size: 38px; line-height: 1.15; font-weight: 800; max-width: 440px; }
+  .art-copy p { margin-top: 14px; font-size: 16px; opacity: .85; max-width: 420px; }
+  .art-points { display: flex; flex-direction: column; gap: 12px; margin-top: 28px; padding: 0; list-style: none; }
+  .art-points li { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+  .art-points li span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: rgba(255,255,255,.16); }
+  .art-foot { font-size: 13px; opacity: .7; position: relative; z-index: 1; }
+  .auth-panel { background: #fff; }
+}

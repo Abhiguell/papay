@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Transaksi Berhasil - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="success">
+  <main class="success-page">
+    <section class="success" id="success" aria-live="polite">
+      <div class="success-badge" aria-hidden="true">
+        <span class="confetti"></span><span class="confetti"></span><span class="confetti"></span><span class="confetti"></span><span class="confetti"></span>
+        <span class="success-check"><i data-icon="check" data-size="52"></i></span>
+      </div>
+      <h1 data-headline>Transaksi Berhasil!</h1>
+      <p class="success-amount" data-amount></p>
+      <p class="success-thanks">Terima kasih telah<br>menggunakan <strong>Papay.</strong></p>
+      <dl class="detail-list" data-rows></dl>
+      <a class="btn btn-primary btn-lg btn-block" href="dashboard.html">Kembali ke Beranda</a>
+      <a class="link-more" href="history.html">Lihat Riwayat <i data-icon="chevron-right" data-size="16"></i></a>
+    </section>
+  </main>
+</body>
+</html>

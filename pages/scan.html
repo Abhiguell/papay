@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Scan QR - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="scan" class="scan-page">
+  <main class="scanner">
+    <video id="scan-video" playsinline muted></video>
+    <header class="scan-top">
+      <a class="icon-btn" href="dashboard.html" aria-label="Tutup"><i data-icon="x" data-size="24"></i></a>
+      <h1>Scan QR</h1>
+      <button type="button" class="icon-btn" data-torch aria-label="Senter"><i data-icon="zap" data-size="22"></i></button>
+    </header>
+    <section class="scan-center">
+      <div class="scan-frame" aria-hidden="true">
+        <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+        <span class="scan-placeholder"><i data-icon="qr-code" data-size="120"></i></span>
+        <span class="scan-line"></span>
+      </div>
+      <p id="scan-status" aria-live="polite">Arahkan kamera ke<br>QR yang ingin dibayar</p>
+    </section>
+    <footer class="scan-bottom">
+      <button type="button" class="torch-btn" data-torch aria-label="Nyalakan senter"><i data-icon="flashlight" data-size="24"></i></button>
+      <div class="scan-tools">
+        <label class="btn btn-sm file-btn"><i data-icon="image" data-size="18"></i> Galeri<input type="file" id="scan-upload" accept="image/*"></label>
+        <button type="button" class="btn btn-sm btn-primary" id="scan-demo"><i data-icon="store" data-size="18"></i> QR Demo</button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

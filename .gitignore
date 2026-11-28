@@ -1,0 +1,7 @@
+.env
+js/env.js
+node_modules/
+tests/screenshots/
+.DS_Store
+supabase/.temp/
+supabase/.branches/

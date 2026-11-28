@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Riwayat - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="history">
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="app-main app-main--narrow" id="main">
+      <header class="page-header page-header--center">
+        <a class="icon-btn back hide-desktop" href="dashboard.html" aria-label="Kembali"><i data-icon="chevron-left" data-size="24"></i></a>
+        <h1>Riwayat Transaksi</h1>
+      </header>
+      <div class="filters">
+        <div class="field search">
+          <label for="history-search" class="sr-only">Cari transaksi</label>
+          <div class="input-wrap"><i data-icon="search"></i><input id="history-search" type="search" placeholder="Cari merchant, penerima, atau kode" autocomplete="off"></div>
+        </div>
+        <div class="chip-row" role="group" aria-label="Kategori">
+          <button type="button" class="chip" data-category="all">Semua</button>
+          <button type="button" class="chip" data-category="topup">Top Up</button>
+          <button type="button" class="chip" data-category="transfer">Transfer</button>
+          <button type="button" class="chip" data-category="payment">Pembayaran</button>
+          <button type="button" class="chip" data-category="withdraw">Tarik Saldo</button>
+        </div>
+        <div class="date-row">
+          <div class="field"><label for="date-from">Dari</label><div class="input-wrap"><input id="date-from" type="date"></div></div>
+          <div class="field"><label for="date-to">Sampai</label><div class="input-wrap"><input id="date-to" type="date"></div></div>
+          <button type="button" class="btn btn-ghost btn-sm" id="reset-filters" style="min-height:44px">Reset</button>
+        </div>
+      </div>
+      <div class="history-meta"><span id="history-summary"></span></div>
+      <div id="history-list"></div>
+      <button type="button" class="btn btn-outline" id="load-more" hidden>Muat lebih banyak</button>
+    </main>
+  </div>
+  <nav class="bottom-nav" id="bottom-nav"></nav>
+</body>
+</html>

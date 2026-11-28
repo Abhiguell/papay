@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Kirim Uang - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="transfer">
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="app-main app-main--narrow" id="main">
+      <header class="page-header page-header--center">
+        <a class="icon-btn back hide-desktop" href="dashboard.html" aria-label="Kembali"><i data-icon="chevron-left" data-size="24"></i></a>
+        <h1>Kirim Uang</h1>
+      </header>
+      <form id="transfer-form" class="stack" novalidate>
+        <div class="balance-line"><span>Saldo tersedia</span><strong id="tf-balance">-</strong></div>
+        <div class="field">
+          <label for="recipient">Email penerima</label>
+          <div class="inline-field">
+            <div class="input-wrap"><i data-icon="mail"></i><input id="recipient" type="email" inputmode="email" placeholder="nama@email.com" autocomplete="off"></div>
+            <button type="button" class="btn btn-soft" id="check-recipient">Cek</button>
+          </div>
+        </div>
+        <div class="recipient-card" id="recipient-card" hidden></div>
+        <div class="field">
+          <label for="tf-amount">Nominal</label>
+          <div class="input-wrap input-wrap--amount input-wrap--xl"><span class="prefix">Rp</span><input id="tf-amount" placeholder="0" autocomplete="off"></div>
+          <div class="quick-amounts">
+            <button type="button" class="chip" data-quick="25000">Rp 25.000</button>
+            <button type="button" class="chip" data-quick="50000">Rp 50.000</button>
+            <button type="button" class="chip" data-quick="100000">Rp 100.000</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="tf-note">Catatan (opsional)</label>
+          <div class="input-wrap"><i data-icon="file-text"></i><input id="tf-note" maxlength="100" placeholder="Contoh: Bayar makan siang"></div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Lanjutkan</button>
+        <p class="hint-box"><i data-icon="shield-check" data-size="22"></i><span>Saldo dan penerima diverifikasi di server sebelum transfer diproses.</span></p>
+      </form>
+    </main>
+  </div>
+  <nav class="bottom-nav" id="bottom-nav"></nav>
+</body>
+</html>

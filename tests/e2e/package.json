@@ -1,0 +1,14 @@
+{
+  "name": "papay-e2e-tests",
+  "private": true,
+  "description": "Test-only harness. The Papay app itself has no Node dependency.",
+  "type": "module",
+  "scripts": { "test": "node run-e2e.mjs" },
+  "dependencies": {
+    "@fontsource/plus-jakarta-sans": "5.1.1",
+    "@supabase/supabase-js": "2.45.4",
+    "jsqr": "1.4.0",
+    "pg": "8.13.1",
+    "qrcode-generator": "1.4.4"
+  }
+}

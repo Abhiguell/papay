@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Profil - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="profile">
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="app-main " id="main">
+      <header class="page-header">
+        <h1>Profil Saya</h1>
+        <a class="icon-btn" href="settings.html" aria-label="Pengaturan"><i data-icon="settings" data-size="24"></i></a>
+      </header>
+      <div class="profile-grid">
+        <section class="card profile-head">
+          <span class="avatar avatar--lg" id="profile-avatar">P</span>
+          <h2 id="profile-name">-</h2>
+          <p id="profile-email">-</p>
+          <div class="profile-meta">
+            <span class="pill"><i data-icon="shield-check" data-size="14"></i> Terverifikasi</span>
+            <span class="pill"><i data-icon="wallet" data-size="14"></i> ID <span id="profile-wallet-id">-</span></span>
+          </div>
+          <p class="muted" id="profile-since" style="margin-top:10px;font-size:13px"></p>
+        </section>
+        <section class="section card card-pad">
+          <h2 style="font-size:17px;margin-bottom:14px">Edit Profil</h2>
+          <form id="profile-form" class="stack" novalidate>
+            <div class="field"><label for="full_name">Nama lengkap</label><div class="input-wrap"><i data-icon="user"></i><input id="full_name" maxlength="100" autocomplete="name"></div></div>
+            <div class="field"><label for="email">Email</label><div class="input-wrap"><i data-icon="mail"></i><input id="email" type="email" readonly></div><p class="field-hint">Email digunakan untuk login dan menerima transfer.</p></div>
+            <div class="field"><label for="phone">Nomor HP</label><div class="input-wrap"><i data-icon="phone"></i><input id="phone" type="tel" inputmode="tel" placeholder="08xxxxxxxxxx" autocomplete="tel"></div></div>
+            <button type="submit" class="btn btn-primary btn-block">Simpan Perubahan</button>
+          </form>
+          <div class="settings-list" style="margin-top:12px">
+            <a class="settings-row" href="settings.html"><i data-icon="settings"></i><span class="label">Pengaturan</span><i data-icon="chevron-right"></i></a>
+            <a class="settings-row" href="payment.html"><i data-icon="credit-card"></i><span class="label">Metode Pembayaran</span><i data-icon="chevron-right"></i></a>
+          </div>
+          <button type="button" class="btn btn-danger-soft btn-block logout-btn hide-desktop" data-logout><i data-icon="log-out"></i> Logout</button>
+        </section>
+      </div>
+    </main>
+  </div>
+  <nav class="bottom-nav" id="bottom-nav"></nav>
+</body>
+</html>

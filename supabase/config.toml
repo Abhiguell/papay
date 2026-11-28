@@ -1,0 +1,5 @@
+# Minimal Supabase CLI config for linking / pushing migrations and functions.
+project_id = "papay"
+
+[functions.wallet-operations]
+verify_jwt = true
