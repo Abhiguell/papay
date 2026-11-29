@@ -17,7 +17,7 @@ export function openTransactionDetail(tx, { onChange } = {}) {
   if (!tx) return;
   const meta = TX_TYPES[tx.transaction_type] || TX_TYPES.payment;
   const rows = [
-    ["Jenis", meta.label],
+    ["Jenis", tx.incident_id ? "Simulasi tebusan (Security Lab)" : meta.label],
     tx.merchant_name && ["Merchant", tx.merchant_name],
     tx.counterparty_name && [tx.direction === "credit" ? "Pengirim" : "Tujuan", tx.counterparty_name],
     ["Tanggal", formatDateTime(tx.created_at)],
