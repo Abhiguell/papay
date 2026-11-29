@@ -57,8 +57,9 @@ async function load(view, sessionId) {
     <section class="panel">
       <div class="panel-head"><div><h2>Recovery results</h2><p>Original versus restored SHA-256 for every document.</p></div></div>
       ${records.length ? `<div class="table-wrap"><table class="lab-table">
-        <thead><tr><th>File</th><th>Original SHA-256</th><th>Restored SHA-256</th><th>Result</th><th>Time</th></tr></thead>
+        <thead><tr><th>File</th><th>Restored by</th><th>Original SHA-256</th><th>Restored SHA-256</th><th>Result</th><th>Time</th></tr></thead>
         <tbody>${records.map((r) => `<tr><td class="mono">${escapeHtml(r.filename)}</td>
+          <td>${r.source === "decryptor" ? "Attacker's decryptor" : "Backup"}</td>
           <td class="hash" title="${r.original_sha256}">${shortHash(r.original_sha256)}</td>
           <td class="hash" title="${r.restored_sha256 || ""}">${shortHash(r.restored_sha256)}</td>
           <td>${status(r.result)}</td><td>${fmtTime(r.created_at)}</td></tr>`).join("")}</tbody></table></div>`

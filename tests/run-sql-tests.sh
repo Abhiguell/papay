@@ -9,8 +9,10 @@ trap 'dropdb --if-exists "$DB" >/dev/null 2>&1 || true' EXIT
 run() { psql -X -q -t -v ON_ERROR_STOP=1 -d "$DB" -f "$1" 2>&1 | sed -n '/skipping/d; s/^.*NOTICE:  //p; /PASSED/p; /ERROR/p'; }
 run tests/sql/00_supabase_stub.sql
 for f in supabase/migrations/*.sql; do echo "-> applied $f"; run "$f"; done
-out="$(run tests/sql/10_wallet_tests.sql)"; echo "$out"
+out="$(run tests/sql/10_wallet_tests.sql || true)"; echo "$out"
 echo "$out" | grep -q "ALL SQL TESTS PASSED" || { echo "SQL TESTS FAILED"; exit 1; }
+out="$(run tests/sql/20_training_payment_tests.sql || true)"; echo "$out"
+echo "$out" | grep -q "TRAINING PAYMENT TESTS PASSED" || { echo "TRAINING PAYMENT TESTS FAILED"; exit 1; }
 
 # Concurrency: 10 parallel QRIS payments of Rp 30.000 against a Rp 100.000 balance.
 # Exactly 3 must succeed and the balance must end at Rp 10.000.

@@ -70,10 +70,18 @@ def verify_backup(storage: Storage, sandbox: Sandbox, backup_id: str) -> dict:
 
 def restore(storage: Storage, sandbox: Sandbox, session_id: str) -> dict:
     """Restore every document from the latest verified backup, then re-hash it."""
-    docs = storage.all("SELECT * FROM synthetic_documents WHERE session_id = ? ORDER BY filename", (session_id,))
+    # Files the attacker's decryptor already brought back are left alone.
+    docs = storage.all("SELECT * FROM synthetic_documents WHERE session_id = ? AND status != 'restored' ORDER BY filename",
+                       (session_id,))
     backup = storage.one("SELECT * FROM backups WHERE session_id = ? ORDER BY created_at DESC LIMIT 1", (session_id,))
     now = utcnow()
     results = []
+
+    if not docs:
+        log_event(storage, session_id, "recover", "recovery_completed", "info",
+                  "Nothing left to restore: every file was already recovered.")
+        update_incidents(storage, session_id, "resolved", "All files recovered.")
+        return _summary(backup, results)
 
     if backup is None:
         for doc in docs:

@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS security_sessions (
   document_count  INTEGER NOT NULL,
   state           TEXT NOT NULL,
   has_backup      INTEGER NOT NULL DEFAULT 0,
+  access_vector   TEXT,
+  attacker_response TEXT,
+  response_random INTEGER NOT NULL DEFAULT 0,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   completed_at    TEXT
@@ -118,7 +121,26 @@ CREATE TABLE IF NOT EXISTS recovery_records (
   original_sha256  TEXT NOT NULL,
   restored_sha256  TEXT,
   result           TEXT NOT NULL,
+  source           TEXT NOT NULL DEFAULT 'backup',
   created_at       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ransom_demands (
+  id                 TEXT PRIMARY KEY,
+  session_id         TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
+  round              INTEGER NOT NULL,
+  amount             INTEGER NOT NULL CHECK (amount > 0),
+  status             TEXT NOT NULL CHECK (status IN ('open', 'paid', 'declined')),
+  channel            TEXT CHECK (channel IN ('papay', 'lab')),
+  payment_reference  TEXT,
+  payment_verified   INTEGER NOT NULL DEFAULT 0,
+  outcome            TEXT,
+  files_restored     INTEGER NOT NULL DEFAULT 0,
+  note               TEXT,
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL,
+  paid_at            TEXT,
+  UNIQUE (session_id, round)
 );
 
 CREATE TABLE IF NOT EXISTS mock_payment_records (
@@ -146,24 +168,46 @@ class Storage:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._depth = 0
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
+        self._migrate()
+
+    # Columns added after the first release: upgrade existing lab databases in place.
+    _ADDED_COLUMNS = (
+        ("security_sessions", "access_vector", "TEXT"),
+        ("security_sessions", "attacker_response", "TEXT"),
+        ("security_sessions", "response_random", "INTEGER NOT NULL DEFAULT 0"),
+        ("recovery_records", "source", "TEXT NOT NULL DEFAULT 'backup'"),
+    )
+
+    def _migrate(self) -> None:
+        for table, column, ddl in self._ADDED_COLUMNS:
+            cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     # -- transactions --------------------------------------------------------
     def transaction(self):
+        """Re-entrant transaction: nested calls join the outermost one, which
+        commits on success or rolls everything back on any exception."""
         storage = self
 
         class _Tx:
             def __enter__(self):
                 storage._lock.acquire()
-                storage._conn.execute("BEGIN IMMEDIATE")
+                if storage._depth == 0:
+                    storage._conn.execute("BEGIN IMMEDIATE")
+                storage._depth += 1
                 return storage
 
             def __exit__(self, exc_type, exc, tb):
                 try:
-                    storage._conn.execute("ROLLBACK" if exc_type else "COMMIT")
+                    storage._depth -= 1
+                    if storage._depth == 0:
+                        storage._conn.execute("ROLLBACK" if exc_type else "COMMIT")
                 finally:
                     storage._lock.release()
                 return False
@@ -202,7 +246,7 @@ def _row(r: sqlite3.Row) -> dict:
                 out[key] = json.loads(out[key])
             except ValueError:
                 out[key] = {}
-    for key in ("has_backup", "is_read"):
+    for key in ("has_backup", "is_read", "payment_verified", "response_random"):
         if key in out:
             out[key] = bool(out[key])
     return out

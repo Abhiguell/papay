@@ -4,8 +4,12 @@ A session moves through a fixed sequence of stages. Each step runs inside a
 single SQLite transaction and checks the current state first, so steps can't
 be skipped, repeated or run concurrently.
 
-    created -> generate -> discover -> analyze -> impact -> detect -> notify -> recover
+    created -> generate -> access -> discover -> analyze -> impact -> detect -> notify -> recover
                   (backup is optional, allowed before impact)
+
+"access" narrates how the fictional attacker got in (initial_access module).
+"notify" opens a simulated ransom demand (ransom_demand module); paying or
+declining it happens while the session is "notified".
 
 The "impact" stage is the simulated attack. It does NOT encrypt anything: it
 replaces each synthetic file in the session's sandbox with a plain-text
@@ -17,7 +21,7 @@ from __future__ import annotations
 import secrets
 import uuid
 
-from .. import file_monitor, incident_manager, notification_manager, recovery_manager
+from .. import file_monitor, incident_manager, initial_access, notification_manager, ransom_demand, recovery_manager
 from ..config import LabConfig
 from ..errors import LabError
 from ..file_monitor import LOCK_MARKER
@@ -26,20 +30,22 @@ from ..sandbox import Sandbox, sha256_bytes
 from ..storage import Storage, utcnow
 from ..synthetic_data import classify, generate_documents
 
-STATES = ("created", "generated", "discovered", "analyzed", "impacted", "detected", "notified", "recovered")
+STATES = ("created", "generated", "accessed", "discovered", "analyzed", "impacted", "detected", "notified", "recovered")
 STEPS: dict[str, tuple[str, str]] = {
     "generate": ("created", "generated"),
-    "discover": ("generated", "discovered"),
+    "access": ("generated", "accessed"),
+    "discover": ("accessed", "discovered"),
     "analyze": ("discovered", "analyzed"),
     "impact": ("analyzed", "impacted"),
     "detect": ("impacted", "detected"),
     "notify": ("detected", "notified"),
     "recover": ("notified", "recovered"),
 }
-BACKUP_ALLOWED_STATES = ("generated", "discovered", "analyzed")
+BACKUP_ALLOWED_STATES = ("generated", "accessed", "discovered", "analyzed")
 STEP_LABELS = {
     "generate": "Generate synthetic documents",
     "backup": "Create backup",
+    "access": "Initial access",
     "discover": "Simulated file discovery",
     "analyze": "Document analysis",
     "impact": "Simulated encryption",
@@ -72,16 +78,21 @@ class SimulationEngine:
         self.config = config
 
     # -- sessions ----------------------------------------------------------
-    def create_session(self, name: str, document_count: int, seed: int | None = None) -> dict:
+    def create_session(self, name: str, document_count: int, seed: int | None = None,
+                       access_vector: str = "phishing_attachment", attacker_response: str = "decryptor_works") -> dict:
         count = self.storage.scalar("SELECT COUNT(*) FROM security_sessions")
         if count >= self.config.max_sessions:
             raise StepError("session_limit", f"Maximum of {self.config.max_sessions} sessions reached. Delete old sessions first.")
         sid = uuid.uuid4().hex
         now = utcnow()
         seed = seed if seed is not None else secrets.randbelow(1_000_000)
+        vector = initial_access.resolve(access_vector, seed)
+        response = ransom_demand.resolve_response(attacker_response, seed)
         self.storage.execute(
-            "INSERT INTO security_sessions (id, name, seed, document_count, state, has_backup, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 'created', 0, ?, ?)", (sid, name, seed, document_count, now, now))
+            "INSERT INTO security_sessions (id, name, seed, document_count, state, has_backup, access_vector,"
+            " attacker_response, response_random, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, 'created', 0, ?, ?, ?, ?, ?)",
+            (sid, name, seed, document_count, vector, response, 1 if attacker_response == "random" else 0, now, now))
         log_event(self.storage, sid, "session", "session_created", "info",
                   f"Simulation session '{name}' created ({document_count} documents, seed {seed}).")
         return self.get_session(sid)
@@ -91,6 +102,15 @@ class SimulationEngine:
         if s:
             s["next_step"] = self.next_step(s)
             s["backup_allowed"] = s["state"] in BACKUP_ALLOWED_STATES and not s["has_backup"]
+            s["access"] = initial_access.describe(s.get("access_vector"))
+            demands = ransom_demand.for_session(self.storage, session_id)
+            s["open_demand"] = next((d for d in reversed(demands) if d["status"] == "open"), None)
+            s["ransom_paid"] = any(d["status"] == "paid" for d in demands)
+            # A random response stays hidden from the UI until a payment reveals it.
+            s["attacker_response_label"] = ("Random (hidden)" if s.get("response_random") and not s["ransom_paid"]
+                                            else ransom_demand.RESPONSES.get(s.get("attacker_response") or "", "Not set"))
+            if s.get("response_random") and not s["ransom_paid"]:
+                s["attacker_response"] = "hidden"
             s["stats"] = self.storage.one(
                 "SELECT COUNT(*) AS documents,"
                 " COALESCE(SUM(status = 'locked'), 0) AS locked,"
@@ -174,6 +194,12 @@ class SimulationEngine:
                   f"Generated {len(docs)} synthetic financial documents ({total_bytes:,} bytes) and recorded SHA-256 baselines.")
         return {"documents": len(docs), "bytes": total_bytes}
 
+    def _step_access(self, session: dict) -> dict:
+        vector = session.get("access_vector") or "phishing_attachment"
+        if not session.get("access_vector"):
+            self.storage.execute("UPDATE security_sessions SET access_vector = ? WHERE id = ?", (vector, session["id"]))
+        return initial_access.run(self.storage, session["id"], vector)
+
     def _step_discover(self, session: dict) -> dict:
         sid = session["id"]
         docs = self._documents(sid)
@@ -233,9 +259,11 @@ class SimulationEngine:
         log_event(self.storage, sid, "notify", "ransom_notice_simulated", "high",
                   "Simulated ransom notice generated inside the Security Lab (fictional, training only).",
                   details={"notification_id": notice["id"]})
-        return {"incident": incident, "alert": alert, "ransom_notice": notice}
+        demand = ransom_demand.create(self.storage, sid, 1, affected)
+        return {"incident": incident, "alert": alert, "ransom_notice": notice, "demand": demand}
 
     def _step_recover(self, session: dict) -> dict:
+        ransom_demand.close_open_demands(self.storage, session["id"], "Closed: responder recovered without paying.")
         return recovery_manager.restore(self.storage, self.sandbox, session["id"])
 
     # -- documents ------------------------------------------------------------

@@ -166,3 +166,6 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .config-card h1 { font-size: 20px; margin-bottom: 8px; }
 .config-card p { color: var(--muted); }
 .config-card code { background: var(--blue-50); padding: 1px 6px; border-radius: 6px; color: var(--blue-600); }
+
+/* Security Lab group label in the shared sidebar (all pages) */
+.side-label--lab { display: flex; align-items: center; gap: 6px; }

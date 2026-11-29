@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import io
 
-from .. import file_monitor, incident_manager, mock_payment, notification_manager, recovery_manager
+from .. import file_monitor, incident_manager, initial_access, mock_payment, notification_manager, ransom_demand, recovery_manager
 from ..incident_manager import DETECTION_TYPES
 from ..storage import Storage, utcnow
 
@@ -50,6 +50,13 @@ def overview(storage: Storage) -> dict:
         "events_by_severity": {s: severity.get(s, 0) for s in incident_manager.SEVERITIES},
         "sessions": list(reversed(per_session)),
         "payments": mock_payment.stats(storage),
+        "ransom": storage.one(
+            "SELECT COUNT(DISTINCT CASE WHEN status = 'paid' THEN session_id END) AS sessions_paid,"
+            " COALESCE(SUM(CASE WHEN status = 'paid' THEN amount END), 0) AS total_paid,"
+            " COALESCE(SUM(CASE WHEN status = 'paid' THEN files_restored END), 0) AS files_from_decryptor"
+            " FROM ransom_demands"),
+        "access_vectors": {r["access_vector"]: r["n"] for r in storage.all(
+            "SELECT access_vector, COUNT(*) AS n FROM security_sessions WHERE access_vector IS NOT NULL GROUP BY access_vector")},
         "recent_events": recent,
     }
 
@@ -66,6 +73,9 @@ def session_report(storage: Storage, engine, session_id: str) -> dict:
         "generated_at": utcnow(),
         "disclaimer": "Papay Security Lab simulation report. All documents, payments and incidents are synthetic.",
         "session": session,
+        "initial_access": initial_access.describe(storage.scalar(
+            "SELECT access_vector FROM security_sessions WHERE id = ?", (session_id,))),
+        "pay_vs_restore": ransom_demand.summary(storage, session_id),
         "incident_summary": incident_manager.list_incidents(storage, session_id),
         "file_integrity": {
             "scans": file_monitor.scan_history(storage, session_id),
@@ -118,9 +128,9 @@ def documents_csv(storage: Storage, engine, session_id: str) -> str:
     for d in engine.documents(session_id):
         r = recovery.get(d["id"], {})
         rows.append([d["filename"], d["doc_type"], d["sensitivity"], d["size_bytes"], d["status"],
-                     d["original_sha256"], d["current_sha256"], r.get("restored_sha256"), r.get("result")])
+                     d["original_sha256"], d["current_sha256"], r.get("restored_sha256"), r.get("result"), r.get("source")])
     return _csv(["filename", "doc_type", "sensitivity", "size_bytes", "status", "original_sha256",
-                 "current_sha256", "restored_sha256", "recovery_result"], rows)
+                 "current_sha256", "restored_sha256", "recovery_result", "recovery_source"], rows)
 
 
 def events_csv(storage: Storage, session_id: str) -> str:
@@ -135,7 +145,11 @@ def summary_csv(storage: Storage, engine) -> str:
         st = s["stats"]
         det = storage.scalar(
             f"SELECT COUNT(*) FROM security_events WHERE session_id = ? AND event_type IN {_DETECTION_SQL}", (s["id"],))
+        pvr = ransom_demand.summary(storage, s["id"])
         rows.append([s["id"], s["name"], s["state"], s["document_count"], st["locked"], st["restored"],
-                     st["unrecoverable"], det, s["has_backup"], s["created_at"], s["completed_at"]])
+                     st["unrecoverable"], det, s["has_backup"], s.get("access_vector"), s["attacker_response_label"],
+                     pvr["total_paid"], pvr["restored_by_decryptor"], pvr["restored_by_backup"],
+                     s["created_at"], s["completed_at"]])
     return _csv(["session_id", "name", "state", "documents", "locked", "restored", "unrecoverable",
-                 "detections", "has_backup", "created_at", "completed_at"], rows)
+                 "detections", "has_backup", "access_vector", "attacker_response", "ransom_paid",
+                 "restored_by_decryptor", "restored_by_backup", "created_at", "completed_at"], rows)

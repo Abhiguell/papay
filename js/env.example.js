@@ -6,4 +6,6 @@ export default {
   // Papay Security Lab: local educational simulation service (lab-service/)
   ENABLE_SECURITY_LAB: false,
   LAB_API_URL: "http://127.0.0.1:5800",
+  // Pay lab ransom demands with the real Papay balance (training merchant, refundable).
+  LAB_REAL_PAYMENT: false,
 };

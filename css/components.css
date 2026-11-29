@@ -203,6 +203,8 @@ button.tx-row:hover .tx-title { color: var(--blue-600); }
   font-size: 13.5px; font-weight: 500;
 }
 .hint-box svg { flex-shrink: 0; }
+.hint-box--warn { background: #FFF6E5; color: #8A5300; }
+.refund-box { display: flex; flex-direction: column; gap: 10px; width: 100%; margin-top: 12px; }
 
 /* Avatars */
 .avatar { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--blue-50); color: var(--blue-600); font-weight: 800; flex-shrink: 0; }

@@ -99,6 +99,7 @@ The three files in `supabase/migrations/` must run in order:
 | `…0001_papay_schema.sql` | Tables, constraints, indexes, signup trigger (profile + wallet + welcome notification), demo merchants |
 | `…0002_papay_rls.sql` | Row Level Security policies and minimal table grants |
 | `…0003_papay_wallet_functions.sql` | `topup_wallet`, `withdraw_wallet`, `transfer_funds`, `pay_qris`, `find_recipient`, `mark_all_notifications_read` |
+| `…0004_security_lab_training_payments.sql` | *Optional, for the Security Lab's real-payment mode:* training merchant, labelled training payments, `refund_training_payment` |
 
 **Option A: Supabase CLI**
 

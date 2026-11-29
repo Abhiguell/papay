@@ -18,6 +18,9 @@ export const config = {
   // Papay Security Lab (local, educational). Off unless explicitly enabled.
   securityLab: Boolean(env?.ENABLE_SECURITY_LAB),
   labApiUrl: safeLabUrl(env?.LAB_API_URL),
+  // When true, paying a lab ransom demand goes through Papay's real QRIS page
+  // (training merchant, refundable once). Requires migration 0004.
+  labRealPayment: Boolean(env?.ENABLE_SECURITY_LAB && env?.LAB_REAL_PAYMENT),
 };
 
 /** The lab service may only live on the loopback interface. */

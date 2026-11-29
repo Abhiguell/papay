@@ -5,7 +5,8 @@ import json
 
 from flask import Blueprint, Response, current_app, g, jsonify, request
 
-from .. import file_monitor, incident_manager, mock_payment, notification_manager, recovery_manager, reporting
+from .. import (file_monitor, incident_manager, initial_access, mock_payment, notification_manager, ransom_demand,
+               recovery_manager, reporting)
 from ..mock_payment import FICTIONAL_RECIPIENTS
 from ..security import ApiError
 from ..simulation_engine import STEP_LABELS, STEPS
@@ -57,6 +58,9 @@ def meta():
         "backup_label": STEP_LABELS["backup"],
         "limits": {"min_documents": cfg.min_documents, "max_documents": cfg.max_documents},
         "fictional_recipients": list(FICTIONAL_RECIPIENTS),
+        "access_scenarios": [{"id": k, "label": v["label"], "summary": v["summary"]}
+                             for k, v in initial_access.SCENARIOS.items()],
+        "attacker_responses": [{"id": k, "label": v} for k, v in ransom_demand.RESPONSES.items()],
     })
 
 
@@ -78,8 +82,12 @@ def create_session():
         "name": Field(str, min=3, max=60, pattern=NAME_RE),
         "document_count": Field(int, min=cfg.min_documents, max=cfg.max_documents),
         "seed": Field(int, required=False, min=0, max=999_999),
+        "access_vector": Field(str, required=False, choices=initial_access.CHOICES),
+        "attacker_response": Field(str, required=False, choices=ransom_demand.RESPONSE_CHOICES),
     })
-    session = _svc().engine.create_session(body["name"], body["document_count"], body["seed"])
+    session = _svc().engine.create_session(
+        body["name"], body["document_count"], body["seed"],
+        body["access_vector"] or "phishing_attachment", body["attacker_response"] or "decryptor_works")
     return jsonify({"session": session}), 201
 
 
@@ -123,7 +131,7 @@ def events(session_id):
     _session_or_404(session_id)
     limit = query_int("limit", 300, 1, 2000)
     stage = request.args.get("stage")
-    if stage and stage not in (*STEPS, "backup", "session", "monitor", "payment"):
+    if stage and stage not in (*STEPS, "backup", "session", "monitor", "payment", "access"):
         raise ApiError(400, "invalid_query", "Unknown stage filter.")
     return jsonify({"events": incident_manager.timeline(_svc().storage, session_id, limit, stage)})
 
@@ -137,6 +145,35 @@ def incidents(session_id):
 @bp.get("/incidents")
 def all_incidents():
     return jsonify({"incidents": incident_manager.list_incidents(_svc().storage)})
+
+
+# -- ransom demand ------------------------------------------------------------------
+@bp.get("/sessions/<session_id>/demands")
+def demands(session_id):
+    _session_or_404(session_id)
+    return jsonify(ransom_demand.summary(_svc().storage, session_id))
+
+
+@bp.post("/sessions/<session_id>/demands/<demand_id>/decline")
+def decline_demand(session_id, demand_id):
+    _session_or_404(session_id)
+    json_body({})
+    demand = ransom_demand.decline(_svc().storage, session_id, hex_id(demand_id, "demand id"))
+    return jsonify({"demand": demand})
+
+
+@bp.post("/sessions/<session_id>/demands/<demand_id>/pay")
+def pay_demand(session_id, demand_id):
+    _session_or_404(session_id)
+    body = json_body({
+        "channel": Field(str, choices=("lab", "papay")),
+        "reference": Field(str, required=False, min=8, max=40),
+    })
+    svc = _svc()
+    result = ransom_demand.pay(svc.storage, svc.sandbox, session_id, hex_id(demand_id, "demand id"),
+                               body["channel"], body["reference"])
+    result["session"] = svc.engine.get_session(session_id)
+    return jsonify(result)
 
 
 # -- file integrity --------------------------------------------------------------

@@ -1,8 +1,9 @@
 // Security Lab - Incident Management (lifecycle, incidents, notifications, timeline)
 import {
   $, $$, icon, escapeHtml, lab, initLabPage, emptyPanel, feedItem, status, stepper, runStep,
-  sessionPicker, fmtNum, fmtTime, STEP_LABEL, STATE_LABEL,
+  sessionPicker, fmtNum, fmtTime, fmtRansom, STEP_LABEL, STATE_LABEL,
 } from "./core.js";
+import { showRansomDemand, processPapayReturn, demandCard, isPostponed } from "./ransom.js";
 
 const STAGES = ["all", "generate", "backup", "discover", "analyze", "impact", "detect", "notify", "payment", "recover", "monitor"];
 
@@ -14,11 +15,15 @@ export function init() {
 }
 
 async function load(view, sessionId, stage = "all") {
-  const [{ session: s }, { incidents }, { notifications }, { events }] = await Promise.all([
+  const reload = () => load(view, sessionId, stage);
+  // Coming back from Papay's payment page: record the payment first.
+  const returned = await processPapayReturn(sessionId, { onChange: reload });
+  const [{ session: s }, { incidents }, { notifications }, { events }, demands] = await Promise.all([
     lab.get(`/sessions/${sessionId}`),
     lab.get(`/sessions/${sessionId}/incidents`),
     lab.get(`/notifications?session_id=${sessionId}`),
     lab.get(`/sessions/${sessionId}/events?limit=600${stage === "all" ? "" : `&stage=${stage}`}`),
+    lab.get(`/sessions/${sessionId}/demands`),
   ]);
   const notice = notifications.find((n) => n.kind === "ransom_notice");
   const alerts = notifications.filter((n) => n.kind !== "ransom_notice");
@@ -34,6 +39,9 @@ async function load(view, sessionId, stage = "all") {
       </div>
       ${stepper(s)}
     </section>
+
+    ${accessCard(s)}
+    ${demandCard(s, demands)}
 
     <div class="lab-grid lab-grid--2">
       <section class="panel">
@@ -59,7 +67,7 @@ async function load(view, sessionId, stage = "all") {
       <h3>${escapeHtml(notice.title)}</h3>
       <p>${escapeHtml(notice.body)}</p>
       <dl>
-        <div><dt>Simulated demand</dt><dd>${fmtNum(notice.details.demand_amount)} ${escapeHtml(notice.details.currency)} (fictional)</dd></div>
+        <div><dt>Simulated demand</dt><dd>${fmtRansom(notice.details.demand_amount)} (training)</dd></div>
         <div><dt>Affected synthetic files</dt><dd>${fmtNum(notice.details.affected_files)}</dd></div>
         <div><dt>Shown</dt><dd>${fmtTime(notice.created_at)}</dd></div>
       </dl>
@@ -79,9 +87,33 @@ async function load(view, sessionId, stage = "all") {
     </section>`;
 
   $$("[data-step]", view).forEach((btn) => btn.addEventListener("click", async () => {
-    try { await runStep(s, btn.dataset.step, btn); } catch { return; }
-    load(view, sessionId, stage);
+    let res;
+    try { res = await runStep(s, btn.dataset.step, btn); } catch { return; }
+    await load(view, sessionId, stage);
+    if (btn.dataset.step === "notify" && res?.session?.open_demand) {
+      showRansomDemand(res.session, res.session.open_demand, { onChange: reload });
+    }
   }));
+  $("[data-open-demand]", view)?.addEventListener("click", () => showRansomDemand(s, s.open_demand, { onChange: reload }));
+  // The demand pops up by itself until the responder decides or closes it.
+  if (!returned && s.open_demand && !isPostponed(s.open_demand) && !document.querySelector(".sheet-backdrop")) {
+    showRansomDemand(s, s.open_demand, { onChange: reload });
+  }
   $("#stage", view).addEventListener("change", (e) => load(view, sessionId, e.target.value));
   notifications.filter((n) => !n.is_read).forEach((n) => lab.post(`/notifications/${n.id}/read`).catch(() => {}));
+}
+
+function accessCard(s) {
+  if (!s.access) return "";
+  const reached = !["created", "generated"].includes(s.state);
+  const list = (items) => `<ul class="access-list">${items.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>`;
+  return `<section class="panel">
+    <div class="panel-head"><div><h2>Attack entry point</h2><p>${escapeHtml(s.access.label)} · ${escapeHtml(s.access.summary)}</p></div>
+      ${reached ? status("high", "Attacker inside") : status("pending", "Not reached yet")}</div>
+    ${reached ? `<div class="access-cols">
+      <div><h3>${icon("triangle-alert", 16)} Red flags</h3>${list(s.access.red_flags)}</div>
+      <div><h3>${icon("activity", 16)} Missed detection opportunities</h3>${list(s.access.missed_detections)}</div>
+      <div><h3>${icon("shield-check", 16)} Controls that prevent it</h3>${list(s.access.controls)}</div>
+    </div>` : `<p class="muted" style="font-size:13.5px">Run the Initial access step to see how the fictional attacker got in.</p>`}
+  </section>`;
 }

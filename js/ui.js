@@ -67,14 +67,20 @@ export const TX_TYPES = {
   transfer_out: { label: "Transfer Keluar", icon: "arrow-up", tone: "out" },
   payment: { label: "Pembayaran QRIS", icon: "arrow-up", tone: "out" },
   withdraw: { label: "Tarik Saldo", icon: "arrow-up", tone: "out" },
+  refund: { label: "Refund Training", icon: "arrow-down", tone: "in" },
 };
 
+/** Training ransom payment made from the Security Lab (migration 0004). */
+export const isTrainingPayment = (tx) => tx?.transaction_type === "payment" && String(tx.description || "").startsWith("Simulasi tebusan");
+
 export function txTitle(tx) {
+  if (isTrainingPayment(tx)) return "Simulasi tebusan (training)";
   if (tx.transaction_type === "payment") return `Pembayaran QRIS`;
   if (tx.transaction_type === "topup") return tx.description?.startsWith("Top Up") ? tx.description : "Top Up Saldo";
   if (tx.transaction_type === "transfer_out") return `Transfer ke ${tx.counterparty_name || "-"}`;
   if (tx.transaction_type === "transfer_in") return `Transfer dari ${tx.counterparty_name || "-"}`;
   if (tx.transaction_type === "withdraw") return "Tarik Saldo";
+  if (tx.transaction_type === "refund") return "Refund simulasi tebusan";
   return tx.description || "Transaksi";
 }
 

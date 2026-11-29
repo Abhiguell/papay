@@ -2,7 +2,7 @@
 import { supabase, friendlyError } from "./supabase.js";
 import {
   $, $$, icon, toast, formatIDR, formatDateTime, openSheet, txRow, txTitle, TX_TYPES,
-  emptyState, skeletonRows, escapeHtml, go,
+  emptyState, skeletonRows, escapeHtml, go, isTrainingPayment, newIdempotencyKey, setBusy, pageUrl,
 } from "./ui.js";
 
 const CATEGORY = {
@@ -13,7 +13,7 @@ const CATEGORY = {
   withdraw: ["withdraw"],
 };
 
-export function openTransactionDetail(tx) {
+export function openTransactionDetail(tx, { onChange } = {}) {
   if (!tx) return;
   const meta = TX_TYPES[tx.transaction_type] || TX_TYPES.payment;
   const rows = [
@@ -39,8 +39,10 @@ export function openTransactionDetail(tx) {
         <span><small>Kode transaksi</small><strong>${escapeHtml(tx.transaction_code)}</strong></span>
         <button type="button" class="icon-btn" data-copy aria-label="Salin kode transaksi">${icon("copy", 18)}</button>
       </div>
+      ${isTrainingPayment(tx) ? `<div class="refund-box" data-refund-box><p class="muted">Memeriksa status refund...</p></div>` : ""}
     </div>`,
   });
+  if (isTrainingPayment(tx)) setupRefund(sheet, tx, onChange);
   $("[data-copy]", sheet.body).addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(tx.transaction_code);
@@ -48,6 +50,36 @@ export function openTransactionDetail(tx) {
     } catch {
       toast("Tidak dapat menyalin", "error");
     }
+  });
+}
+
+// Training ransom payments (Security Lab) can be refunded once.
+async function setupRefund(sheet, tx, onChange) {
+  const box = $("[data-refund-box]", sheet.body);
+  const { data: refund, error } = await supabase.from("transactions").select("id, created_at")
+    .eq("transaction_type", "refund").eq("reference_id", tx.id).maybeSingle();
+  if (error) {
+    box.innerHTML = `<p class="muted">Status refund tidak dapat dimuat.</p>`;
+    return;
+  }
+  if (refund) {
+    box.innerHTML = `<p class="hint-box">${icon("circle-check", 18)}<span>Saldo training ini sudah dikembalikan pada ${escapeHtml(formatDateTime(refund.created_at))}.</span></p>`;
+    return;
+  }
+  box.innerHTML = `<p class="hint-box">${icon("info", 18)}<span>Ini pembayaran simulasi tebusan dari Papay Security Lab. Kamu bisa mengembalikan saldonya satu kali.</span></p>
+    <button type="button" class="btn btn-primary btn-block" data-refund>${icon("rotate-ccw", 18)} Kembalikan saldo training</button>`;
+  const key = newIdempotencyKey();
+  $("[data-refund]", box).addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    setBusy(btn, true, "Mengembalikan...");
+    const { error: rpcError } = await supabase.rpc("refund_training_payment", { p_transaction_id: tx.id, p_idempotency_key: key });
+    if (rpcError) {
+      setBusy(btn, false);
+      return toast(friendlyError(rpcError), "error");
+    }
+    toast(`${formatIDR(tx.amount)} dikembalikan ke saldo Papay`, "success");
+    sheet.close();
+    onChange?.();
   });
 }
 
@@ -128,7 +160,7 @@ export async function initHistoryPage() {
 
   list.addEventListener("click", (e) => {
     const row = e.target.closest(".tx-row");
-    if (row) openTransactionDetail(state.rows.find((r) => r.id === row.dataset.txId));
+    if (row) openTransactionDetail(state.rows.find((r) => r.id === row.dataset.txId), { onChange: () => load() });
   });
 
   const chips = $$("[data-category]");
@@ -202,5 +234,23 @@ export async function initSuccessPage() {
   $("[data-headline]", root).textContent = headline;
   $("[data-amount]", root).textContent = formatIDR(tx.amount);
   $("[data-rows]", root).innerHTML = rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join("");
+
+  // Returning from a Security Lab ransom demand paid with Papay.
+  const params = new URLSearchParams(location.search);
+  const hex = /^[a-f0-9]{32}$/;
+  if (isTrainingPayment(tx)) {
+    $("[data-headline]", root).textContent = "Simulasi Tebusan Dibayar";
+    if (hex.test(params.get("lab_session") || "") && hex.test(params.get("lab_demand") || "")) {
+      const back = new URL(pageUrl("lab-incidents.html"));
+      back.searchParams.set("session", params.get("lab_session"));
+      back.searchParams.set("demand", params.get("lab_demand"));
+      back.searchParams.set("paid_tx", tx.transaction_code);
+      const home = $(".success .btn-primary", root);
+      home.classList.replace("btn-primary", "btn-outline");
+      home.insertAdjacentHTML("beforebegin", `<a class="btn btn-primary btn-lg btn-block" data-lab-return href="${back.href}">${icon("flask-conical", 18)} Kembali ke Security Lab</a>`);
+      $("[data-lab-return]", root).style.marginTop = "26px";
+      home.style.marginTop = "10px";
+    }
+  }
   root.classList.add("is-ready");
 }

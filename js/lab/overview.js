@@ -5,6 +5,7 @@ import {
 } from "./core.js";
 import { columnChart, barList } from "./charts.js";
 import { setFieldError } from "../ui.js";
+import { showRansomDemand } from "./ransom.js";
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"];
 const SEVERITY_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
@@ -76,7 +77,8 @@ function renderSessions(container, sessions) {
     return `<article class="session-card" data-id="${s.id}">
       <div class="session-card-head">
         <div><h3>${escapeHtml(s.name)}</h3>
-          <p class="meta">${fmtNum(s.document_count)} documents · seed ${s.seed} · created ${fmtTime(s.created_at)}</p></div>
+          <p class="meta">${fmtNum(s.document_count)} documents · seed ${s.seed} · created ${fmtTime(s.created_at)}</p>
+          <p class="meta">Entry: ${escapeHtml(s.access?.label || "not recorded")} · If paid: ${escapeHtml(s.attacker_response_label)}</p></div>
         <span class="status status--${s.state === "recovered" ? "good" : s.state === "created" ? "neutral" : "info"}">${icon(s.state === "recovered" ? "circle-check" : "activity", 13)}${escapeHtml(STATE_LABEL[s.state])}</span>
       </div>
       <div class="progress" aria-hidden="true"><span style="width:${pct}%"></span></div>
@@ -98,8 +100,13 @@ function renderSessions(container, sessions) {
     const session = sessions.find((s) => s.id === card.dataset.id);
     const stepBtn = e.target.closest("[data-step]");
     if (stepBtn) {
-      try { await runStep(session, stepBtn.dataset.step, stepBtn); } catch { return; }
-      return reload();
+      let res;
+      try { res = await runStep(session, stepBtn.dataset.step, stepBtn); } catch { return; }
+      await reload();
+      if (stepBtn.dataset.step === "notify" && res?.session?.open_demand) {
+        showRansomDemand(res.session, res.session.open_demand, { onChange: reload });
+      }
+      return;
     }
     const allBtn = e.target.closest("[data-run-all]");
     if (allBtn) {
@@ -142,10 +149,12 @@ function renderSessions(container, sessions) {
 }
 
 function reload() {
-  init();
+  return init();
 }
 
-function newSessionSheet() {
+async function newSessionSheet() {
+  let meta;
+  try { meta = await lab.get("/meta"); } catch (err) { return toast(err.message, "error"); }
   const form = document.createElement("form");
   form.className = "stack";
   form.noValidate = true;
@@ -159,8 +168,21 @@ function newSessionSheet() {
     <div class="field"><label for="ns-seed">Seed (optional)</label>
       <div class="input-wrap">${icon("hash", 18)}<input id="ns-seed" type="number" min="0" max="999999" placeholder="Random"></div>
       <p class="field-hint">The same seed regenerates identical documents, useful for repeatable demonstrations.</p></div>
+    <div class="field"><label for="ns-access">How the attacker gets in</label>
+      <div class="input-wrap">${icon("shield-alert", 18)}<select id="ns-access">${meta.access_scenarios.map((a) => `<option value="${a.id}">${escapeHtml(a.label)}</option>`).join("")}<option value="random">Random</option></select></div>
+      <p class="field-hint" id="ns-access-hint"></p></div>
+    <div class="field"><label for="ns-response">If the ransom is paid, the attacker...</label>
+      <div class="input-wrap">${icon("banknote", 18)}<select id="ns-response">${meta.attacker_responses.map((r) => `<option value="${r.id}">${escapeHtml(r.label)}</option>`).join("")}<option value="random">Random (hidden until paid)</option></select></div>
+      <p class="field-hint">Instructor setting: decide what paying will teach in this run.</p></div>
     <button type="submit" class="btn btn-primary btn-block">Create session</button>`;
   const sheet = openSheet({ title: "New simulation", body: form });
+  const accessSel = $("#ns-access", form);
+  const hint = () => {
+    const a = meta.access_scenarios.find((x) => x.id === accessSel.value);
+    $("#ns-access-hint", form).textContent = a ? a.summary : "One of the scenarios is picked from the seed.";
+  };
+  accessSel.addEventListener("change", hint);
+  hint();
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("#ns-name", form);
@@ -178,7 +200,10 @@ function newSessionSheet() {
     const btn = $("button[type=submit]", form);
     setBusy(btn, true, "Creating...");
     try {
-      await lab.post("/sessions", { name: name.value.trim(), document_count: n, ...(s === undefined ? {} : { seed: s }) });
+      await lab.post("/sessions", {
+        name: name.value.trim(), document_count: n, ...(s === undefined ? {} : { seed: s }),
+        access_vector: accessSel.value, attacker_response: $("#ns-response", form).value,
+      });
       sheet.close();
       toast("Session created", "success");
       reload();

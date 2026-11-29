@@ -32,18 +32,18 @@ def notify(storage: Storage, session_id: str | None, kind: str, title: str, body
 
 
 def simulated_ransom_notice(storage: Storage, session_id: str, session_name: str, affected: int) -> dict:
-    demand = max(500, affected * 150)
+    from ..ransom_demand import amount_for
+    demand = amount_for(affected)
     body = (
         "SIMULATION ONLY - Papay Security Lab training scenario.\n\n"
         f"In a real ransomware incident, attackers usually display a message demanding payment. "
         f"For this exercise, {affected} synthetic documents in session '{session_name}' were marked as locked, "
-        f"and the scenario 'demands' {demand:,} LAB credits, a fictional unit with no monetary value.\n\n"
+        f"and the scenario demands a training ransom of {demand:,}.\n\n"
         "Recommended response: do not pay. Isolate affected systems, preserve evidence, "
         "verify your backups, restore from a known-good copy, and report the incident."
     )
     return notify(storage, session_id, "ransom_notice", "Simulated ransom notice", body, {
         "demand_amount": demand,
-        "currency": "LAB",
         "fictional": True,
         "affected_files": affected,
     })

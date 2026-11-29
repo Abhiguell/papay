@@ -134,12 +134,13 @@ export function parseQrPayload(text) {
 }
 
 async function fetchMerchant(code) {
-  const { data, error } = await supabase.from("merchants").select("code, name, category, city").eq("code", code).maybeSingle();
+  // "*" so the optional is_training column (migration 0004) comes along when present.
+  const { data, error } = await supabase.from("merchants").select("*").eq("code", code).maybeSingle();
   if (error) throw new Error(friendlyError(error));
   return data;
 }
 
-async function openQrisPayment(qr, { onCancel } = {}) {
+async function openQrisPayment(qr, { onCancel, labReturn } = {}) {
   let merchant, wallet;
   try {
     [merchant, wallet] = await Promise.all([fetchMerchant(qr.code), fetchWallet()]);
@@ -164,6 +165,7 @@ async function openQrisPayment(qr, { onCancel } = {}) {
     <div class="field"><label for="qr-amount">Nominal pembayaran</label>
       <div class="input-wrap input-wrap--amount input-wrap--xl"><span class="prefix">Rp</span><input id="qr-amount" placeholder="0" autocomplete="off" ${fixed ? "readonly" : ""}></div>
       <p class="field-hint">Saldo Papay: <strong>${formatIDR(wallet.balance)}</strong></p></div>
+    ${merchant.is_training ? `<p class="hint-box hint-box--warn">${icon("triangle-alert", 18)}<span>Ini pembayaran simulasi tebusan dari Papay Security Lab. Saldo Papay kamu akan terpotong, dan bisa dikembalikan sekali lewat Riwayat.</span></p>` : ""}
     <button type="submit" class="btn btn-primary btn-block">Bayar</button>`;
   let done = false;
   const sheet = openSheet({ title: "Pembayaran QRIS", body: form, onClose: () => !done && onCancel?.() });
@@ -186,7 +188,9 @@ async function openQrisPayment(qr, { onCancel } = {}) {
       title: "Konfirmasi Pembayaran",
       amount,
       rows: [["Merchant", merchant.name], ["Lokasi", merchant.city], ["Metode", "QRIS - Saldo Papay"], ["Biaya layanan", "Gratis"]],
-      note: "Pembayaran simulasi. Tidak ada dana nyata yang berpindah.",
+      note: merchant.is_training
+        ? "Ini akan memotong saldo Papay kamu (simulasi training Security Lab). Bisa dikembalikan sekali lewat Riwayat."
+        : "Pembayaran simulasi. Tidak ada dana nyata yang berpindah.",
       confirmText: "Bayar Sekarang",
     });
     if (!confirm) return onCancel?.();
@@ -194,7 +198,7 @@ async function openQrisPayment(qr, { onCancel } = {}) {
     setBusy(btn, true);
     try {
       const tx = await walletOperation("pay_qris", { merchant_code: merchant.code, amount, idempotency_key: key });
-      go("success.html", { id: tx.id });
+      go("success.html", { id: tx.id, ...(merchant.is_training && labReturn ? labReturn : {}) });
     } catch (err) {
       setBusy(btn, false);
       toast(err.message, "error");
@@ -203,8 +207,9 @@ async function openQrisPayment(qr, { onCancel } = {}) {
 }
 
 async function openDemoMerchants(onPick) {
-  const { data, error } = await supabase.from("merchants").select("code, name, category, city").order("name");
+  const { data: rows, error } = await supabase.from("merchants").select("*").order("name");
   if (error) return toast(friendlyError(error), "error");
+  const data = rows.filter((m) => m.is_training !== true); // training merchants aren't scan demos
   const sheet = openSheet({
     title: "QR Demo Merchant",
     wide: true,
@@ -348,7 +353,11 @@ export async function initScanPage() {
   const params = new URLSearchParams(location.search);
   if (params.get("merchant")) {
     const qr = parseQrPayload(`PAPAY:QRIS:${params.get("merchant")}${params.get("amount") ? ":" + params.get("amount") : ""}`);
-    if (qr) openQrisPayment(qr, { onCancel: resume });
+    // Security Lab ransom payment: remember where to return after paying.
+    const hex = /^[a-f0-9]{32}$/;
+    const labReturn = hex.test(params.get("lab_session") || "") && hex.test(params.get("lab_demand") || "")
+      ? { lab_session: params.get("lab_session"), lab_demand: params.get("lab_demand") } : null;
+    if (qr) openQrisPayment(qr, { onCancel: resume, labReturn });
   }
   startCamera();
 }

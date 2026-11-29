@@ -1,7 +1,7 @@
 // Security Lab - Security Reports (incident, integrity, detection, recovery) + exports
 import {
   $, $$, icon, toast, escapeHtml, setBusy, lab, initLabPage, tile, emptyPanel, status, sessionPicker,
-  fmtNum, fmtPct, fmtTime, STATE_LABEL,
+  fmtNum, fmtPct, fmtTime, fmtRansom, STATE_LABEL,
 } from "./core.js";
 import { barList } from "./charts.js";
 
@@ -84,6 +84,27 @@ async function load(view, sessionId) {
           : emptyPanel("shield-check", "No incident", "This session has not reached the notification stage.")}
       </section>
       <section class="panel" id="det-chart"></section>
+    </div>
+
+    <div class="lab-grid lab-grid--2">
+      <section class="panel">
+        <div class="panel-head"><h2>Initial access</h2></div>
+        ${r.initial_access ? `<p style="font-size:14px"><strong>${escapeHtml(r.initial_access.label)}</strong> · ${escapeHtml(r.initial_access.summary)}</p>
+          <p class="field-hint" style="margin-top:10px">Recommended preventive controls</p>
+          <ul class="access-list">${r.initial_access.controls.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul>`
+          : emptyPanel("shield-alert", "Not recorded", "This session predates the Initial access stage.")}
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Pay vs restore</h2></div>
+        <dl class="kv">
+          <div><dt>Ransom paid</dt><dd>${r.pay_vs_restore.paid ? fmtRansom(r.pay_vs_restore.total_paid) : "No"}</dd></div>
+          <div><dt>Restored by decryptor</dt><dd>${fmtNum(r.pay_vs_restore.restored_by_decryptor)}</dd></div>
+          <div><dt>Restored from backup</dt><dd>${fmtNum(r.pay_vs_restore.restored_by_backup)}</dd></div>
+          <div><dt>Not recovered</dt><dd>${fmtNum(r.pay_vs_restore.not_recovered)}</dd></div>
+        </dl>
+        ${r.pay_vs_restore.outcomes.length ? `<p class="field-hint" style="margin-top:10px">Attacker response: ${r.pay_vs_restore.outcomes.map((o) => status(o)).join(" ")}</p>` : ""}
+        ${r.pay_vs_restore.channels.includes("papay") ? `<p class="field-hint" style="margin-top:6px">Papay payments are reported by the browser and not verified by the lab.</p>` : ""}
+      </section>
     </div>
 
     <div class="lab-grid lab-grid--2">

@@ -40,6 +40,8 @@ Browser (Papay, localhost:5500)                 Lab service (Flask, 127.0.0.1:58
 
 | Module | Responsibility |
 |---|---|
+| `initial_access` | Narrative entry scenarios (phishing attachment, malicious download, compromised credentials, unpatched service) with red flags, missed detections and controls |
+| `ransom_demand` | Simulated ransom demand, pay / decline decision, instructor-chosen attacker response, "decryptor" outcomes |
 | `synthetic_data` | Deterministic (seeded) fictional invoices, payroll, bank statements, tax reports, expense claims, contracts; each file carries a "SYNTHETIC TEST DATA" notice |
 | `simulation_engine` | Session state machine; each step runs in one SQLite transaction |
 | `file_monitor` | SHA-256 baseline comparison, integrity records, detection heuristics |
@@ -56,14 +58,58 @@ Browser (Papay, localhost:5500)                 Lab service (Flask, 127.0.0.1:58
 |---|---|---|
 | 1 | Generate | 5–200 synthetic documents created; SHA-256 baseline recorded |
 | – | Backup (optional) | Allowed after Generate and before the attack; copies files and records hashes |
-| 2 | Discovery | Enumerates the session **manifest** (database list) and logs each file |
-| 3 | Analysis | Classifies documents by metadata into low / medium / high sensitivity |
-| 4 | Simulated encryption | Replaces each manifest file with a **plain-text training marker** and sets status `locked`. No cryptography is used |
-| 5 | Detection | File integrity scan: hash mismatches, lock-marker detection, mass-modification heuristic (≥30% of files) |
-| 6 | Notification | Opens an incident, raises an alert and a fictional ransom notice with defensive guidance |
-| 7 | Recovery | Verifies the backup, restores files, compares restored and original SHA-256. Without a backup every file is reported `unrecoverable` |
+| 2 | Initial access | Timeline narrative of how the fictional attacker got in (scenario chosen per session). Events only: nothing is sent, downloaded, executed or logged into |
+| 3 | Discovery | Enumerates the session **manifest** (database list) and logs each file |
+| 4 | Analysis | Classifies documents by metadata into low / medium / high sensitivity |
+| 5 | Simulated encryption | Replaces each manifest file with a **plain-text training marker** and sets status `locked`. No cryptography is used |
+| 6 | Detection | File integrity scan: hash mismatches, lock-marker detection, mass-modification heuristic (≥30% of files) |
+| 7 | Notification | Opens an incident, raises an alert, a fictional ransom notice and a **ransom demand pop-up** (see section 2a) |
+| 8 | Recovery | Verifies the backup, restores files not already recovered, compares restored and original SHA-256. Without a backup the remaining files are reported `unrecoverable` |
 
 Steps can't be skipped or repeated (HTTP 409), and a step that fails rolls back.
+
+### 2a. Ransom demand: pay or don't pay
+
+After Notification, a pop-up labelled **Training simulation** shows the demand
+(25,000 per affected file, minimum 50,000, maximum 5,000,000, Papay's QRIS
+limit), a fictional 72-hour deadline, and three choices:
+
+* **Don't pay**: records the decision and opens the Recovery Center.
+* **Pay**: depends on `LAB_REAL_PAYMENT` (see below).
+* **What should a defender do?**: the response checklist.
+
+Closing the pop-up postpones the decision for that browser tab; the Incidents
+page keeps an **Open demand** button.
+
+What happens after paying is chosen by the **instructor** when creating the session:
+
+| Attacker response | Result |
+|---|---|
+| Decryptor works | All locked files come back, verified by SHA-256 |
+| Partial decryption | 60% of locked files come back; the rest need backups |
+| No response | Nothing comes back |
+| Re-extortion | A second demand at twice the amount; paying it yields a partial decryptor |
+| Random | One of the above, picked from the seed and hidden until payment |
+
+The "decryptor" rebuilds originals from the session seed (the generator is
+deterministic), so no decryption exists anywhere; hashes prove which files returned.
+
+**Payment modes**
+
+| `LAB_REAL_PAYMENT` | Pay button does | Papay wallet |
+|---|---|---|
+| `false` (default) | Pays with fictional LAB credits inside the lab | Untouched |
+| `true` | Opens **Papay's own QRIS page** for the training merchant *Papay Security Lab (Training)* with the amount fixed. Papay's success page offers **Kembali ke Security Lab**, which records the payment and shows the attacker's response | Balance is debited; the transaction appears in Riwayat as "Simulasi tebusan (training)" and can be **refunded once** from its detail sheet |
+
+Real-payment mode needs migration `20261129000004_security_lab_training_payments.sql`
+(run it in the Supabase SQL editor after the first three). It adds the training
+merchant, labels its payments, and adds `refund_training_payment()`, which only
+refunds the caller's own training payments, once (enforced by a unique index).
+
+**Known limitation:** the lab service deliberately has no Supabase access, so it
+cannot verify Papay payments. It records the Papay transaction code reported by
+the browser and marks the payment **"reported by browser, not verified"** in
+the UI and reports. A code can only be used once.
 
 ### Safety guardrails
 * **Path jail** (`sandbox.py`): strict filename pattern, resolved paths must stay inside
@@ -116,6 +162,8 @@ Keep the terminal open and note the **pairing code** it prints.
 ```
 ENABLE_SECURITY_LAB=true
 LAB_API_URL=http://127.0.0.1:5800
+# optional: pay ransom demands through Papay's real payment page (needs migration 0004)
+LAB_REAL_PAYMENT=true
 ```
 
 Then regenerate `js/env.js`:
@@ -124,8 +172,8 @@ Then regenerate `js/env.js`:
 ./scripts/generate-env.sh
 ```
 
-Without bash, add `ENABLE_SECURITY_LAB: true` and `LAB_API_URL: "http://127.0.0.1:5800"`
-to `js/env.js` by hand.
+Without bash, add `ENABLE_SECURITY_LAB: true`, `LAB_API_URL: "http://127.0.0.1:5800"` and
+(optionally) `LAB_REAL_PAYMENT: true` to `js/env.js` by hand.
 
 **3. Open Papay** on `http://localhost:5500` (or `http://127.0.0.1:5500`), log in, and
 choose **Security Lab → Overview** in the sidebar (on mobile: **Profil → Pengaturan →
@@ -145,18 +193,21 @@ To reset all lab data, stop the service and delete `lab-service/data/` and
 `lab-service/sandbox/`.
 
 ## 5. Suggested classroom walkthrough
-1. **Overview:** create "Finance team exercise" (24 documents), run **Generate**, then **Create backup**.
-2. Run **Discovery**, **Analysis** and **Simulated encryption** one by one; watch the timeline.
-3. **File Monitoring:** run an integrity scan and open a document preview to see the marker.
-4. **Incidents:** run **Detection** and **Notification**; discuss the simulated ransom notice.
-5. **Mock Payment:** create a pending payment and confirm it, then note that recovery still depends on backups.
-6. **Recovery Center:** verify the backup, start recovery, compare hashes.
-7. Repeat with a session **without** a backup to show an unrecoverable outcome.
-8. **Security Reports:** export the JSON report and the CSV files.
+1. **Overview:** create "Finance team exercise" (24 documents, entry *Phishing email attachment*,
+   attacker response *Partial decryption*), run **Generate**, then **Create backup**.
+2. Run **Initial access** and open **Incidents** to discuss the red flags and missed detections.
+3. Run **Discovery**, **Analysis** and **Simulated encryption**; watch the timeline.
+4. **File Monitoring:** run an integrity scan and open a document preview to see the marker.
+5. Run **Detection** and **Notification**: the ransom demand pops up. Let the class decide.
+6. If you pay: follow Papay's payment page, return to the lab, and see that only part of the files came back.
+7. **Recovery Center:** verify the backup and restore the rest; compare hashes and "Restored by" sources.
+8. Repeat with *No response* or *Re-extortion* and **without** a backup to show the worst case.
+9. **Security Reports:** compare **Pay vs restore**, export JSON/CSV, then refund the training payment from **Riwayat**.
 
 ## 6. Tests
 
 | Suite | Command | Covers |
 |---|---|---|
-| Lab service (52 tests) | `cd lab-service && python -m pytest` | Host/Origin/token/pairing lockout, loopback-only config, body limits, path jail and symlinks, manifest-only impact, lifecycle order, backup tamper detection, partial recovery, no-backup recovery, payments, reports, CSV injection, static import guard |
-| End-to-end (40 journeys) | `cd tests/e2e && LAB_PYTHON=<python with Flask> PGHOST=... node run-e2e.mjs` | All 27 original Papay journeys plus 13 lab journeys (pairing, full lifecycle, charts and table view, incidents, monitoring preview, recovery with and without a backup, payments, exports, mobile layout, lab disabled, **wallet untouched**) |
+| Database (60 + 15 checks) | `tests/run-sql-tests.sh` | Wallet RLS/RPC suite plus training payments: labelling, refund once, idempotency, cross-user refund blocked, unique index, ledger |
+| Lab service (67 tests) | `cd lab-service && python -m pytest` | Host/Origin/token/pairing lockout, loopback-only config, body limits, path jail and symlinks, manifest-only impact, lifecycle order, backup tamper detection, partial recovery, no-backup recovery, payments, reports, CSV injection, static import guard, every initial-access scenario, every attacker response, Papay/LAB payment channels, decline rules, database upgrade |
+| End-to-end (41 journeys) | `cd tests/e2e && LAB_PYTHON=<python with Flask> PGHOST=... node run-e2e.mjs` | All 27 original Papay journeys plus 14 lab journeys, including ransom pop-up, payment on Papay's real QRIS page, return to the lab, partial decryptor, backup recovery, Pay vs restore report, refund in Riwayat, and a final check that the wallet balance is back where it started with only the training payment and its refund recorded |

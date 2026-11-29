@@ -38,8 +38,8 @@ class Api:
     def delete(self, path, **kw):
         return self.client.delete(BASE + path, headers=self.headers, **kw)
 
-    def session(self, name="Test run", count=12, seed=42):
-        r = self.post("/api/v1/sessions", {"name": name, "document_count": count, "seed": seed})
+    def session(self, name="Test run", count=12, seed=42, **extra):
+        r = self.post("/api/v1/sessions", {"name": name, "document_count": count, "seed": seed, **extra})
         assert r.status_code == 201, r.get_json()
         return r.get_json()["session"]
 
@@ -49,7 +49,7 @@ class Api:
         return r.get_json()
 
     def run_until(self, sid, last, backup=True):
-        order = ["generate", "discover", "analyze", "impact", "detect", "notify", "recover"]
+        order = ["generate", "access", "discover", "analyze", "impact", "detect", "notify", "recover"]
         for step in order[: order.index(last) + 1]:
             self.step(sid, step)
             if step == "generate" and backup:

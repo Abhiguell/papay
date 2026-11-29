@@ -4,7 +4,7 @@
 // wallet.js and never calls Supabase RPCs, so lab activity can't touch real
 // balances or transactions.
 import { config } from "../supabase.js";
-import { $, $$, icon, toast, escapeHtml, openSheet, setBusy, hydrateIcons, LAB_NAV } from "../ui.js";
+import { $, $$, icon, toast, escapeHtml, openSheet, setBusy, hydrateIcons, LAB_NAV, formatIDR } from "../ui.js";
 
 const TOKEN_KEY = "papay.lab.token";
 const BASE = `${config.labApiUrl}/api/v1`;
@@ -80,6 +80,8 @@ export const fmtNum = (n) => num.format(Number(n || 0));
 export const fmtTime = (iso) => (iso ? dt.format(new Date(iso)) : "-");
 export const fmtPct = (r) => (r === null || r === undefined ? "-" : `${Math.round(r * 1000) / 10}%`);
 export const shortHash = (h) => (h ? `${h.slice(0, 10)}…${h.slice(-6)}` : "-");
+/** Ransom amounts: Rupiah when paid with the real Papay balance, LAB credits otherwise. */
+export const fmtRansom = (n) => (config.labRealPayment ? formatIDR(n) : `${fmtNum(n)} LAB`);
 
 const STATUS = {
   // tone, icon, label
@@ -103,6 +105,13 @@ const STATUS = {
   unverified: ["neutral", "clock", "Unverified"],
   no_backup: ["critical", "circle-x", "No backup"],
   backup_invalid: ["critical", "circle-x", "Backup invalid"],
+  paid: ["critical", "banknote", "Paid"],
+  declined: ["good", "shield-check", "Not paid"],
+  decryptor_works: ["warning", "circle-check", "Decryptor worked"],
+  partial: ["serious", "triangle-alert", "Partial decryption"],
+  no_response: ["critical", "circle-x", "No response"],
+  re_extortion: ["critical", "shield-alert", "Re-extortion"],
+  decryptor_failed: ["critical", "circle-x", "Decryptor failed"],
   info: ["info", "info", "Info"],
   low: ["neutral", "info", "Low"],
   medium: ["warning", "triangle-alert", "Medium"],
@@ -115,7 +124,7 @@ export function status(key, label) {
 }
 
 export const STATE_LABEL = {
-  created: "Created", generated: "Documents generated", discovered: "Discovery done", analyzed: "Analysis done",
+  created: "Created", generated: "Documents generated", accessed: "Attacker inside", discovered: "Discovery done", analyzed: "Analysis done",
   impacted: "Simulated attack done", detected: "Detected", notified: "Incident open", recovered: "Recovered",
 };
 
@@ -140,12 +149,12 @@ export function feedItem(e, { showSession = false } = {}) {
 // ---------------------------------------------------------------------------
 // Lifecycle stepper
 // ---------------------------------------------------------------------------
-export const STEP_ORDER = ["generate", "discover", "analyze", "impact", "detect", "notify", "recover"];
+export const STEP_ORDER = ["generate", "access", "discover", "analyze", "impact", "detect", "notify", "recover"];
 export const STEP_LABEL = {
-  generate: "Generate", discover: "Discovery", analyze: "Analysis", impact: "Simulated encryption",
+  generate: "Generate", access: "Initial access", discover: "Discovery", analyze: "Analysis", impact: "Simulated encryption",
   detect: "Detection", notify: "Notification", recover: "Recovery",
 };
-const STATE_INDEX = { created: 0, generated: 1, discovered: 2, analyzed: 3, impacted: 4, detected: 5, notified: 6, recovered: 7 };
+const STATE_INDEX = { created: 0, generated: 1, accessed: 2, discovered: 3, analyzed: 4, impacted: 5, detected: 6, notified: 7, recovered: 8 };
 
 export function stepper(session) {
   const done = STATE_INDEX[session.state] ?? 0;

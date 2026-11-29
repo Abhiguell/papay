@@ -34,6 +34,8 @@ def test_full_lifecycle_with_backup(api, services):
     backup = api.step(sid, "backup")["result"]
     assert backup["file_count"] == 12
 
+    access = api.step(sid, "access")["result"]
+    assert access["id"] == "phishing_attachment" and access["red_flags"]
     api.step(sid, "discover")
     api.step(sid, "analyze")
     assert all(d["sensitivity"] in ("low", "medium", "high") for d in _docs(api, sid))
@@ -53,7 +55,8 @@ def test_full_lifecycle_with_backup(api, services):
     notice = notify["ransom_notice"]
     assert notice["kind"] == "ransom_notice"
     assert notice["body"].startswith("SIMULATION ONLY")
-    assert notice["details"]["fictional"] is True and notice["details"]["currency"] == "LAB"
+    assert notice["details"]["fictional"] is True and notice["details"]["demand_amount"] == 12 * 25_000
+    assert notify["demand"]["status"] == "open" and notify["demand"]["round"] == 1
 
     rec = api.step(sid, "recover")
     assert rec["session"]["state"] == "recovered" and rec["session"]["completed_at"]
@@ -89,10 +92,11 @@ def test_steps_must_run_in_order(api):
     assert r.status_code == 409 and "Next step is 'generate'" in r.get_json()["error"]["message"]
     api.step(sid, "generate")
     api.step(sid, "generate", expect=409)
+    api.step(sid, "discover", expect=409)  # initial access must come first
     api.step(sid, "backup")
     api.step(sid, "backup", expect=409)
-    api.run_until(sid, "impact", backup=False) if False else None
-    api.step(sid, "discover"); api.step(sid, "analyze"); api.step(sid, "impact")
+    for st in ("access", "discover", "analyze", "impact"):
+        api.step(sid, st)
     r = api.post(f"/api/v1/sessions/{sid}/steps/backup")
     assert r.status_code == 409 and r.get_json()["error"]["code"] in ("backup_exists", "backup_not_allowed")
     assert api.post(f"/api/v1/sessions/{sid}/steps/explode").status_code == 400
@@ -110,7 +114,8 @@ def test_impact_only_touches_manifest_files(api, services):
     api.step(sid, "generate")
     stray = services.sandbox.documents_dir(sid) / "notes_0001.txt"
     stray.write_bytes(b"not in the manifest")
-    api.step(sid, "discover"); api.step(sid, "analyze"); api.step(sid, "impact")
+    for st in ("access", "discover", "analyze", "impact"):
+        api.step(sid, st)
     assert stray.read_bytes() == b"not in the manifest"
 
 
@@ -132,7 +137,7 @@ def test_corrupted_backup_gives_partial_recovery(api, services):
     backup = api.step(sid, "backup")["result"]
     first = _docs(api, sid)[0]["filename"]
     services.sandbox.backup_path(sid, backup["id"], first).write_bytes(b"tampered")
-    for step in ("discover", "analyze", "impact", "detect", "notify"):
+    for step in ("access", "discover", "analyze", "impact", "detect", "notify"):
         api.step(sid, step)
     result = api.step(sid, "recover")["result"]
     assert result["restored"] == 4 and result["failed"] == 1
