@@ -300,3 +300,11 @@ button.tx-row:hover .tx-title { color: var(--blue-600); }
 .faq-item p { padding-bottom: 14px; color: var(--muted); font-size: 14px; }
 .about { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; }
 .about p { font-size: 14px; }
+
+/* Simulation consent sheet */
+.consent-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.consent-points li { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--text); }
+.consent-points svg { flex-shrink: 0; color: var(--blue-600); margin-top: 1px; }
+
+/* Security Lab simulation payments (status completed_simulation) */
+.badge--completed_simulation { background: #FFF6E5; color: #8A5300; }

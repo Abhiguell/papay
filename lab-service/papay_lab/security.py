@@ -1,97 +1,69 @@
-"""Request security for the local lab API.
+"""Request security for the lab API.
 
 Layers, applied to every request:
 
-1. Host header allow-list (defeats DNS-rebinding from malicious web pages).
-2. Origin allow-list for browser requests (CORS only for Papay's local origins).
-3. Bearer token obtained by pairing with the code printed in the terminal.
-4. Per-client rate limiting and a maximum request body size.
+1. Host header allow-list (defeats DNS rebinding).
+2. Origin allow-list (CORS only for the Security Lab frontend's local origins).
+3. Admin session: a random bearer token issued only after Papay confirmed,
+   through the signed gateway, that the signed-in user is an active admin.
+4. Per-client rate limiting (stricter for sign-in) and a maximum body size.
 """
 from __future__ import annotations
 
 import hashlib
-import hmac
 import secrets
 import threading
 import time
 from collections import defaultdict, deque
 
 from flask import Flask, g, jsonify, request
-
 from werkzeug.exceptions import HTTPException
 
 from .config import LabConfig
+from .engine import Admin
 from .errors import LabError
 
-PUBLIC_ENDPOINTS = {"api.health", "api.pair"}
+PUBLIC_ENDPOINTS = {"api.health", "api.sign_in"}
 
 
 class ApiError(LabError):
     """Error raised by the HTTP layer."""
 
 
-class TokenStore:
-    """In-memory bearer tokens. They vanish when the service stops."""
+class SessionStore:
+    """In-memory admin sessions. They vanish when the service stops."""
 
     def __init__(self, ttl_seconds: int):
         self.ttl = ttl_seconds
-        self._tokens: dict[str, float] = {}
+        self._sessions: dict[str, tuple[float, Admin]] = {}
         self._lock = threading.Lock()
 
     @staticmethod
     def _digest(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def issue(self) -> tuple[str, int]:
+    def issue(self, admin: Admin) -> tuple[str, int]:
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._tokens[self._digest(token)] = time.time() + self.ttl
+            self._sessions[self._digest(token)] = (time.time() + self.ttl, admin)
         return token, self.ttl
 
-    def valid(self, token: str) -> bool:
+    def get(self, token: str) -> Admin | None:
         if not token or len(token) > 200:
-            return False
+            return None
         key = self._digest(token)
         with self._lock:
-            expiry = self._tokens.get(key)
-            if expiry is None:
-                return False
-            if expiry < time.time():
-                del self._tokens[key]
-                return False
-            return True
+            entry = self._sessions.get(key)
+            if entry is None:
+                return None
+            if entry[0] < time.time():
+                del self._sessions[key]
+                return None
+            return entry[1]
 
     def revoke(self, token: str) -> None:
         with self._lock:
-            self._tokens.pop(self._digest(token), None)
-
-
-class PairingGuard:
-    """Checks the pairing code and locks out repeated wrong guesses."""
-
-    MAX_FAILURES = 5
-    LOCKOUT_SECONDS = 60
-
-    def __init__(self, code: str):
-        self._code = code.upper()
-        self._failures = 0
-        self._locked_until = 0.0
-        self._lock = threading.Lock()
-
-    def check(self, candidate: str) -> bool:
-        with self._lock:
-            now = time.time()
-            if now < self._locked_until:
-                raise ApiError(429, "pairing_locked", "Too many wrong pairing codes. Wait one minute and try again.")
-            ok = hmac.compare_digest(candidate.strip().upper().encode(), self._code.encode())
-            if ok:
-                self._failures = 0
-                return True
-            self._failures += 1
-            if self._failures >= self.MAX_FAILURES:
-                self._failures = 0
-                self._locked_until = now + self.LOCKOUT_SECONDS
-            return False
+            self._sessions.pop(self._digest(token), None)
 
 
 class RateLimiter:
@@ -113,11 +85,10 @@ class RateLimiter:
 
 
 def install_security(app: Flask, config: LabConfig) -> None:
-    tokens = TokenStore(config.token_ttl_seconds)
-    pairing = PairingGuard(config.pairing_code)
+    sessions = SessionStore(config.session_ttl_seconds)
     limiter = RateLimiter(config.rate_limit_per_minute)
-    app.extensions["lab_tokens"] = tokens
-    app.extensions["lab_pairing"] = pairing
+    sign_in_limiter = RateLimiter(config.sign_in_attempts_per_minute)
+    app.extensions["lab_sessions"] = sessions
     app.config["MAX_CONTENT_LENGTH"] = config.max_body_bytes
 
     def cors_headers(response):
@@ -147,6 +118,8 @@ def install_security(app: Flask, config: LabConfig) -> None:
         client = request.remote_addr or "local"
         if not limiter.allow(client):
             raise ApiError(429, "rate_limited", "Too many requests. Slow down.")
+        if request.endpoint == "api.sign_in" and not sign_in_limiter.allow(client):
+            raise ApiError(429, "rate_limited", "Too many sign-in attempts. Wait a minute.")
 
         if request.method == "POST" and request.content_length and not request.is_json:
             raise ApiError(415, "json_required", "Send request bodies as application/json.")
@@ -155,9 +128,11 @@ def install_security(app: Flask, config: LabConfig) -> None:
             return None
         auth = request.headers.get("Authorization", "")
         token = auth[7:] if auth.startswith("Bearer ") else ""
-        if not tokens.valid(token):
-            raise ApiError(401, "unauthorized", "Pair this browser with the lab service first.")
+        admin = sessions.get(token)
+        if admin is None:
+            raise ApiError(401, "unauthorized", "Sign in with a Papay admin account.")
         g.lab_token = token
+        g.admin = admin
         return None
 
     @app.after_request

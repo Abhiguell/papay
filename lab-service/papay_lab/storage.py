@@ -1,7 +1,9 @@
 """SQLite storage for Security Lab records.
 
-All lab data lives in a local SQLite file, completely separate from Papay's
-Supabase database, so synthetic records can never mix with real wallets.
+Everything here is a synthetic, status-only record: simulations, their
+lifecycle timestamps, the fictional "affected documents" of a ransomware
+simulation (names and statuses only, no files) and the activity log. The
+database is completely separate from Papay's Supabase database.
 """
 from __future__ import annotations
 
@@ -15,145 +17,83 @@ from typing import Any, Iterable
 SCHEMA = """
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS security_sessions (
-  id              TEXT PRIMARY KEY,
-  name            TEXT NOT NULL,
-  seed            INTEGER NOT NULL,
-  document_count  INTEGER NOT NULL,
-  state           TEXT NOT NULL,
-  has_backup      INTEGER NOT NULL DEFAULT 0,
-  access_vector   TEXT,
-  attacker_response TEXT,
-  response_random INTEGER NOT NULL DEFAULT 0,
-  created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL,
-  completed_at    TEXT
+CREATE TABLE IF NOT EXISTS simulations (
+  id                TEXT PRIMARY KEY,              -- SIM-2026-001; also the incident ID
+  year              INTEGER NOT NULL,
+  seq               INTEGER NOT NULL,
+  simulation_type   TEXT NOT NULL,
+  title             TEXT NOT NULL,
+  severity          TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+  status            TEXT NOT NULL CHECK (status IN ('created', 'running', 'detected', 'contained', 'resolved', 'stopped')),
+  environment       TEXT NOT NULL DEFAULT 'Controlled Simulation',
+  target_user_id    TEXT NOT NULL,
+  target_name       TEXT NOT NULL,
+  target_email      TEXT NOT NULL,
+  created_by_id     TEXT NOT NULL,
+  created_by_email  TEXT NOT NULL,
+  note              TEXT,
+  ransom_amount     INTEGER CHECK (ransom_amount IS NULL OR ransom_amount > 0),
+  payment_status    TEXT CHECK (payment_status IS NULL OR payment_status IN ('unpaid', 'paid', 'declined')),
+  delivery_status   TEXT NOT NULL DEFAULT 'not_sent'
+                    CHECK (delivery_status IN ('not_sent', 'pending', 'delivered', 'failed', 'rejected')),
+  paid_at           TEXT,
+  created_at        TEXT NOT NULL,
+  started_at        TEXT,
+  detected_at       TEXT,
+  contained_at      TEXT,
+  resolved_at       TEXT,
+  stopped_at        TEXT,
+  updated_at        TEXT NOT NULL,
+  UNIQUE (year, seq)
+);
+CREATE INDEX IF NOT EXISTS simulations_status_idx ON simulations (status);
+CREATE INDEX IF NOT EXISTS simulations_target_idx ON simulations (target_user_id);
+
+-- Fictional documents "affected" by a ransomware simulation. Names and
+-- statuses only: no file is ever created, read, changed or deleted.
+CREATE TABLE IF NOT EXISTS affected_items (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  simulation_id  TEXT NOT NULL REFERENCES simulations(id) ON DELETE CASCADE,
+  position       INTEGER NOT NULL,
+  name           TEXT NOT NULL,
+  kind           TEXT NOT NULL,
+  status         TEXT NOT NULL CHECK (status IN ('unaffected', 'encrypted_simulated', 'recovered')),
+  recovered_by   TEXT CHECK (recovered_by IS NULL OR recovered_by IN ('incident_response', 'ransom_payment')),
+  updated_at     TEXT NOT NULL,
+  UNIQUE (simulation_id, position)
 );
 
-CREATE TABLE IF NOT EXISTS synthetic_documents (
-  id               TEXT PRIMARY KEY,
-  session_id       TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
-  filename         TEXT NOT NULL,
-  doc_type         TEXT NOT NULL,
-  title            TEXT NOT NULL,
-  size_bytes       INTEGER NOT NULL,
-  sensitivity      TEXT,
-  original_sha256  TEXT NOT NULL,
-  current_sha256   TEXT NOT NULL,
-  status           TEXT NOT NULL,
+-- Outbox of events for Papay. One row per (simulation, kind): 'create' delivers
+-- the security event; 'status:<x>' syncs a later lifecycle step. Retries reuse
+-- the same row, and Papay is idempotent per incident ID, so a retry can never
+-- create a duplicate incident.
+CREATE TABLE IF NOT EXISTS event_deliveries (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  simulation_id    TEXT NOT NULL REFERENCES simulations(id) ON DELETE CASCADE,
+  kind             TEXT NOT NULL,
+  status           TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'failed', 'rejected')),
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  last_error       TEXT,
+  next_attempt_at  TEXT NOT NULL,
+  delivered_at     TEXT,
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL,
-  UNIQUE (session_id, filename)
+  UNIQUE (simulation_id, kind)
 );
+CREATE INDEX IF NOT EXISTS deliveries_due_idx ON event_deliveries (status, next_attempt_at);
 
-CREATE TABLE IF NOT EXISTS security_events (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id   TEXT REFERENCES security_sessions(id) ON DELETE CASCADE,
-  stage        TEXT NOT NULL,
-  event_type   TEXT NOT NULL,
-  severity     TEXT NOT NULL,
-  message      TEXT NOT NULL,
-  document_id  TEXT,
-  details      TEXT NOT NULL DEFAULT '{}',
-  created_at   TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS activity_log (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  simulation_id  TEXT REFERENCES simulations(id) ON DELETE CASCADE,
+  actor          TEXT NOT NULL,
+  action         TEXT NOT NULL,
+  severity       TEXT NOT NULL CHECK (severity IN ('info', 'low', 'medium', 'high', 'critical')),
+  message        TEXT NOT NULL,
+  details        TEXT NOT NULL DEFAULT '{}',
+  created_at     TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS security_events_session_idx ON security_events (session_id, id);
-
-CREATE TABLE IF NOT EXISTS file_integrity_records (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id       TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
-  scan_id          TEXT NOT NULL,
-  document_id      TEXT NOT NULL REFERENCES synthetic_documents(id) ON DELETE CASCADE,
-  expected_sha256  TEXT NOT NULL,
-  observed_sha256  TEXT,
-  result           TEXT NOT NULL,
-  created_at       TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS fim_session_idx ON file_integrity_records (session_id, scan_id);
-
-CREATE TABLE IF NOT EXISTS incidents (
-  id              TEXT PRIMARY KEY,
-  session_id      TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
-  title           TEXT NOT NULL,
-  severity        TEXT NOT NULL,
-  status          TEXT NOT NULL,
-  affected_files  INTEGER NOT NULL,
-  summary         TEXT NOT NULL,
-  opened_at       TEXT NOT NULL,
-  updated_at      TEXT NOT NULL,
-  resolved_at     TEXT
-);
-
-CREATE TABLE IF NOT EXISTS notifications (
-  id          TEXT PRIMARY KEY,
-  session_id  TEXT REFERENCES security_sessions(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL,
-  title       TEXT NOT NULL,
-  body        TEXT NOT NULL,
-  details     TEXT NOT NULL DEFAULT '{}',
-  is_read     INTEGER NOT NULL DEFAULT 0,
-  created_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS backups (
-  id                   TEXT PRIMARY KEY,
-  session_id           TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
-  file_count           INTEGER NOT NULL,
-  total_bytes          INTEGER NOT NULL,
-  verification_status  TEXT NOT NULL DEFAULT 'unverified',
-  verified_at          TEXT,
-  created_at           TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS backup_files (
-  backup_id    TEXT NOT NULL REFERENCES backups(id) ON DELETE CASCADE,
-  document_id  TEXT NOT NULL REFERENCES synthetic_documents(id) ON DELETE CASCADE,
-  filename     TEXT NOT NULL,
-  sha256       TEXT NOT NULL,
-  PRIMARY KEY (backup_id, document_id)
-);
-
-CREATE TABLE IF NOT EXISTS recovery_records (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id       TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
-  backup_id        TEXT,
-  document_id      TEXT NOT NULL REFERENCES synthetic_documents(id) ON DELETE CASCADE,
-  original_sha256  TEXT NOT NULL,
-  restored_sha256  TEXT,
-  result           TEXT NOT NULL,
-  source           TEXT NOT NULL DEFAULT 'backup',
-  created_at       TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS ransom_demands (
-  id                 TEXT PRIMARY KEY,
-  session_id         TEXT NOT NULL REFERENCES security_sessions(id) ON DELETE CASCADE,
-  round              INTEGER NOT NULL,
-  amount             INTEGER NOT NULL CHECK (amount > 0),
-  status             TEXT NOT NULL CHECK (status IN ('open', 'paid', 'declined')),
-  channel            TEXT CHECK (channel IN ('papay', 'lab')),
-  payment_reference  TEXT,
-  payment_verified   INTEGER NOT NULL DEFAULT 0,
-  outcome            TEXT,
-  files_restored     INTEGER NOT NULL DEFAULT 0,
-  note               TEXT,
-  created_at         TEXT NOT NULL,
-  updated_at         TEXT NOT NULL,
-  paid_at            TEXT,
-  UNIQUE (session_id, round)
-);
-
-CREATE TABLE IF NOT EXISTS mock_payment_records (
-  reference   TEXT PRIMARY KEY,
-  session_id  TEXT REFERENCES security_sessions(id) ON DELETE SET NULL,
-  recipient   TEXT NOT NULL,
-  amount      INTEGER NOT NULL CHECK (amount > 0),
-  currency    TEXT NOT NULL DEFAULT 'LAB',
-  note        TEXT,
-  status      TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'failed')),
-  created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL
-);
+CREATE INDEX IF NOT EXISTS activity_sim_idx ON activity_log (simulation_id, id);
+CREATE INDEX IF NOT EXISTS activity_created_idx ON activity_log (id DESC);
 """
 
 
@@ -173,23 +113,11 @@ class Storage:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(SCHEMA)
-        self._migrate()
+        # Columns added after the first release of this schema.
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(simulations)")}
+        if "paid_at" not in cols:
+            self._conn.execute("ALTER TABLE simulations ADD COLUMN paid_at TEXT")
 
-    # Columns added after the first release: upgrade existing lab databases in place.
-    _ADDED_COLUMNS = (
-        ("security_sessions", "access_vector", "TEXT"),
-        ("security_sessions", "attacker_response", "TEXT"),
-        ("security_sessions", "response_random", "INTEGER NOT NULL DEFAULT 0"),
-        ("recovery_records", "source", "TEXT NOT NULL DEFAULT 'backup'"),
-    )
-
-    def _migrate(self) -> None:
-        for table, column, ddl in self._ADDED_COLUMNS:
-            cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
-            if column not in cols:
-                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
-
-    # -- transactions --------------------------------------------------------
     def transaction(self):
         """Re-entrant transaction: nested calls join the outermost one, which
         commits on success or rolls everything back on any exception."""
@@ -214,7 +142,6 @@ class Storage:
 
         return _Tx()
 
-    # -- queries ---------------------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
             return self._conn.execute(sql, tuple(params))
@@ -240,13 +167,9 @@ class Storage:
 
 def _row(r: sqlite3.Row) -> dict:
     out = dict(r)
-    for key in ("details",):
-        if key in out and isinstance(out[key], str):
-            try:
-                out[key] = json.loads(out[key])
-            except ValueError:
-                out[key] = {}
-    for key in ("has_backup", "is_read", "payment_verified", "response_random"):
-        if key in out:
-            out[key] = bool(out[key])
+    if isinstance(out.get("details"), str):
+        try:
+            out["details"] = json.loads(out["details"])
+        except ValueError:
+            out["details"] = {}
     return out

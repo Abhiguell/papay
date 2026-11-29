@@ -5,6 +5,7 @@ import {
   setFieldError, escapeHtml, initials, txRow, emptyState, skeletonRows, formatDateTime,
 } from "./ui.js";
 import * as auth from "./auth.js";
+import { fetchAccess } from "./access.js";
 import { fetchProfile, fetchWallet, fetchTransactions, unreadNotificationCount, bindBalanceCard, initWalletPage } from "./wallet.js";
 import { initHistoryPage, initSuccessPage, openTransactionDetail } from "./transactions.js";
 import { initPaymentMethodsPage, initScanPage, initTopupPage, initTransferPage } from "./payments.js";
@@ -12,12 +13,42 @@ import { initPaymentMethodsPage, initScanPage, initTopupPage, initTransferPage }
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
+async function renderSecurityStatus() {
+  const { fetchSecurityEvents, statusLabel } = await import("./security-events.js");
+  const events = await fetchSecurityEvents({ limit: 20 });
+  const pending = events.filter((e) => !e.acknowledged_at);
+  const card = $("#sec-status");
+  const dot = $("#sec-dot");
+  dot.hidden = pending.length === 0;
+  dot.textContent = pending.length > 9 ? "9+" : String(pending.length || "");
+  $("#sec-btn").setAttribute("aria-label", pending.length ? `Pusat Keamanan, ${pending.length} peringatan belum dikonfirmasi` : "Pusat Keamanan");
+  card.classList.toggle("sec-card--alert", pending.length > 0);
+  const latest = events[0];
+  card.innerHTML = `<span class="sec-card-icon">${icon(pending.length ? "shield-alert" : "shield-check", 22)}</span>
+    <span class="sec-card-body"><strong></strong><small></small></span>${icon("chevron-right", 20)}`;
+  $("strong", card).textContent = pending.length
+    ? `${pending.length} peringatan simulasi belum dikonfirmasi`
+    : "Tidak ada peringatan aktif";
+  $("small", card).textContent = latest
+    ? `Terakhir: ${latest.incident_id} · ${statusLabel(latest.status)} · ${formatDateTime(latest.created_at)}`
+    : "Akun Anda aman. Belum ada event keamanan.";
+}
+
 async function initDashboard(user) {
   const [profile, wallet] = await Promise.all([fetchProfile(user.id), fetchWallet()]);
   const first = profile.full_name.split(/\s+/)[0];
   $("#greeting-name").textContent = `Halo, ${first}!`;
   $("#side-user-name") && ($("#side-user-name").textContent = profile.full_name);
-  bindBalanceCard($("#balance-card"), wallet.balance);
+  const setBalance = bindBalanceCard($("#balance-card"), wallet.balance);
+
+  // Security: status card + indicator, and the automatic alert pop-up.
+  const refreshSecurity = () => renderSecurityStatus().catch(() => {});
+  refreshSecurity();
+  import("./security-alerts.js").then(({ initSecurityAlerts }) => initSecurityAlerts({
+    user,
+    onBalance: (b) => setBalance(b),
+    onChange: refreshSecurity,
+  }));
 
   unreadNotificationCount().then((n) => {
     const dot = $("#notif-dot");
@@ -95,12 +126,58 @@ const FAQ = [
   ["Bagaimana jika lupa password?", "Pilih Lupa password di halaman login. Tautan reset akan dikirim ke email Anda."],
 ];
 
+// Opt in / out of controlled security simulations. The choice is saved in the
+// database through set_simulation_consent(); the Security Lab re-checks it on
+// the server before every simulation, and revoking takes effect immediately.
+function openSimulationConsent(profile) {
+  const body = document.createElement("div");
+  body.className = "stack";
+  const isAdmin = profile.role === "admin";
+  const when = () => profile.simulation_consent_at
+    ? `Terakhir diubah ${escapeHtml(formatDateTime(profile.simulation_consent_at))}`
+    : "Belum pernah diatur";
+  body.innerHTML = `
+    <p class="muted">Papay Security Lab dapat menjalankan <strong>simulasi keamanan terkendali</strong> pada akun Anda untuk latihan mengenali peringatan keamanan.</p>
+    <ul class="consent-points">
+      <li>${icon("shield-check", 18)}<span>Simulasi hanya berupa status dan notifikasi. Tidak ada file, perangkat, saldo atau transaksi Anda yang diubah.</span></li>
+      <li>${icon("bell", 18)}<span>Setiap peringatan simulasi diberi label <strong>SIMULASI</strong> dengan jelas.</span></li>
+      <li>${icon("circle-x", 18)}<span>Anda dapat berhenti kapan saja. Pencabutan berlaku seketika untuk simulasi baru.</span></li>
+    </ul>
+    ${isAdmin
+      ? `<p class="hint-box">${icon("info", 18)}<span>Akun admin tidak dapat menjadi target simulasi.</span></p>`
+      : `<label class="switch-row">
+          <span class="menu-text"><strong>Ikut simulasi keamanan</strong><small data-consent-when>${when()}</small></span>
+          <input type="checkbox" class="switch" data-consent ${profile.simulation_consent ? "checked" : ""}>
+        </label>`}`;
+  openSheet({ title: "Simulasi Keamanan", body });
+  const input = $("[data-consent]", body);
+  input?.addEventListener("change", async () => {
+    input.disabled = true;
+    const { data, error } = await supabase.rpc("set_simulation_consent", { p_consent: input.checked });
+    input.disabled = false;
+    if (error) { input.checked = !input.checked; return toast(friendlyError(error), "error"); }
+    profile.simulation_consent = data.simulation_consent;
+    profile.simulation_consent_at = data.simulation_consent_at;
+    $("[data-consent-when]", body).textContent = when();
+    toast(data.simulation_consent ? "Anda ikut simulasi keamanan" : "Anda keluar dari simulasi keamanan", "success", 2200);
+  });
+}
+
 async function initSettings(user) {
   const profile = await fetchProfile(user.id);
   $("#settings-name").textContent = profile.full_name;
   $("#settings-email").textContent = profile.email;
   $("#settings-avatar").textContent = initials(profile.full_name);
-  if (config.securityLab) $("#open-lab")?.removeAttribute("hidden");
+  fetchAccess(user.id).then((access) => {
+    if (access.isAdmin) $("#open-admin")?.removeAttribute("hidden");
+    if (config.securityLab && access.isAdmin) {
+      const lab = $("#open-lab");
+      lab.href = config.labAppUrl;
+      lab.removeAttribute("hidden");
+    }
+  }).catch(() => {});
+
+  $("#open-simulation").addEventListener("click", () => openSimulationConsent(profile));
 
   $("#open-security").addEventListener("click", () => {
     const form = document.createElement("form");
@@ -249,16 +326,12 @@ const PRIVATE = {
   profile: initProfile,
   settings: initSettings,
   notifications: initNotifications,
+  admin: (user) => import("./admin.js").then((m) => m.initAdmin(user)),
+  "security-center": (user) => import("./security-center.js").then((m) => m.initSecurityCenter(user)),
 };
-
-// Papay Security Lab pages: loaded on demand, only when the lab is enabled.
-// They talk exclusively to the local lab service, never to the wallet RPCs.
-const LAB_PAGES = ["overview", "monitoring", "incidents", "payment", "recovery", "reports"];
-if (config.securityLab) {
-  for (const name of LAB_PAGES) {
-    PRIVATE[`lab-${name}`] = (user) => import(`./lab/${name}.js`).then((m) => m.init(user));
-  }
-}
+// Pages only admins may open. This redirect is UX only; the data behind them
+// is protected by role checks inside the database functions.
+const ADMIN_ONLY = (page) => page === "admin";
 
 async function boot() {
   hydrateIcons();
@@ -268,13 +341,22 @@ async function boot() {
   const page = document.body.dataset.page;
   try {
     if (PUBLIC[page]) return await PUBLIC[page]();
-    if (page.startsWith("lab-") && !config.securityLab) {
-      window.location.replace("dashboard.html");
-      return;
-    }
     if (PRIVATE[page]) {
       const user = await auth.requireAuth();
-      renderShell(page, { lab: config.securityLab });
+      // Only admin-only pages wait for the role; elsewhere it loads in parallel
+      // and the sidebar gains its admin entries when it arrives.
+      const accessP = fetchAccess(user.id);
+      let access = null;
+      if (ADMIN_ONLY(page)) {
+        access = await accessP;
+        if (!access.isAdmin) {
+          window.location.replace("dashboard.html");
+          return;
+        }
+      }
+      const shell = (a) => renderShell(page, { admin: Boolean(a?.isAdmin) });
+      shell(access);
+      if (!access) accessP.then((a) => a.isAdmin && shell(a)).catch(() => {});
       auth.bindLogout();
       await PRIVATE[page](user);
       document.body.classList.add("is-loaded");

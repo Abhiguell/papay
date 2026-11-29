@@ -15,22 +15,21 @@ export const isConfigured = Boolean(
 
 export const config = {
   useEdgeFunctions: Boolean(env?.USE_EDGE_FUNCTIONS),
-  // Papay Security Lab (local, educational). Off unless explicitly enabled.
+  // Papay Security Lab is a separate application (security-lab/, default
+  // http://localhost:5600). Papay only links to it, for admins.
   securityLab: Boolean(env?.ENABLE_SECURITY_LAB),
-  labApiUrl: safeLabUrl(env?.LAB_API_URL),
-  // When true, paying a lab ransom demand goes through Papay's real QRIS page
-  // (training merchant, refundable once). Requires migration 0004.
-  labRealPayment: Boolean(env?.ENABLE_SECURITY_LAB && env?.LAB_REAL_PAYMENT),
+  labAppUrl: safeAppUrl(env?.LAB_APP_URL),
+  // Security alert pop-up: Supabase Realtime first, polling as fallback.
+  alertsRealtime: env?.SECURITY_ALERTS_REALTIME !== false,
+  alertPollMs: Math.min(120000, Math.max(2000, Number(env?.SECURITY_ALERT_POLL_MS) || 15000)),
 };
 
-/** The lab service may only live on the loopback interface. */
-function safeLabUrl(value) {
+function safeAppUrl(value) {
   try {
-    const url = new URL(value || "http://127.0.0.1:5800");
-    const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    return local && url.protocol === "http:" ? url.origin : "http://127.0.0.1:5800";
+    const url = new URL(value || "http://localhost:5600");
+    return ["http:", "https:"].includes(url.protocol) ? url.origin : "http://localhost:5600";
   } catch {
-    return "http://127.0.0.1:5800";
+    return "http://localhost:5600";
   }
 }
 

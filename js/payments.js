@@ -140,7 +140,7 @@ async function fetchMerchant(code) {
   return data;
 }
 
-async function openQrisPayment(qr, { onCancel, labReturn } = {}) {
+async function openQrisPayment(qr, { onCancel } = {}) {
   let merchant, wallet;
   try {
     [merchant, wallet] = await Promise.all([fetchMerchant(qr.code), fetchWallet()]);
@@ -198,7 +198,7 @@ async function openQrisPayment(qr, { onCancel, labReturn } = {}) {
     setBusy(btn, true);
     try {
       const tx = await walletOperation("pay_qris", { merchant_code: merchant.code, amount, idempotency_key: key });
-      go("success.html", { id: tx.id, ...(merchant.is_training && labReturn ? labReturn : {}) });
+      go("success.html", { id: tx.id });
     } catch (err) {
       setBusy(btn, false);
       toast(err.message, "error");
@@ -353,11 +353,7 @@ export async function initScanPage() {
   const params = new URLSearchParams(location.search);
   if (params.get("merchant")) {
     const qr = parseQrPayload(`PAPAY:QRIS:${params.get("merchant")}${params.get("amount") ? ":" + params.get("amount") : ""}`);
-    // Security Lab ransom payment: remember where to return after paying.
-    const hex = /^[a-f0-9]{32}$/;
-    const labReturn = hex.test(params.get("lab_session") || "") && hex.test(params.get("lab_demand") || "")
-      ? { lab_session: params.get("lab_session"), lab_demand: params.get("lab_demand") } : null;
-    if (qr) openQrisPayment(qr, { onCancel: resume, labReturn });
+    if (qr) openQrisPayment(qr, { onCancel: resume });
   }
   startCamera();
 }

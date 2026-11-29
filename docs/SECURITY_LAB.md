@@ -1,141 +1,211 @@
 # Papay Security Lab
 
-An educational, **harmless** ransomware-behaviour simulation built into Papay for an
-academic cybersecurity project. It walks through the lifecycle of a ransomware
-incident (discovery, simulated encryption, detection, notification, recovery and
-reporting) using only generated, synthetic data.
+A separate admin application for **controlled, status-only security simulations**
+against Papay accounts that have explicitly opted in. It is for cybersecurity
+education and defensive practice.
 
-> **What it is not.** The lab contains no operational malware. It performs no real
-> encryption, deletion, persistence, propagation, evasion, credential access or
-> data exfiltration, and it never touches files outside its own sandbox folder.
-> The "ransom notice" and "payment" are fictional records shown only inside the lab UI.
+> **What it never does.** No file on any device is created, read, encrypted, moved or
+> deleted. No command is executed, nothing is scanned or propagated and no credential is
+> captured. The Lab itself never touches a wallet: the only money movement is a
+> **virtual** ransom payment that the target user chooses to make in Papay (section 4).
+> Every simulation and every event is labelled **SIMULATION**.
 
 ## 1. Architecture
 
 ```
-Browser (Papay, localhost:5500)                 Lab service (Flask, 127.0.0.1:5800)
-┌────────────────────────────────┐              ┌──────────────────────────────────────┐
-│ Papay pages      wallet.js ────┼── HTTPS ───▶ Supabase (real Papay data, unchanged)   │
-│ Security Lab     js/lab/*.js ──┼── loopback ─▶ api/        token, Host/Origin, limits │
-│ (6 pages, same shell/sidebar)  │   only      │ simulation_engine/  lifecycle         │
-└────────────────────────────────┘              │ synthetic_data/ file_monitor/         │
-                                                │ incident_manager/ notification_manager│
-                                                │ mock_payment/ recovery_manager/       │
-                                                │ reporting/                            │
-                                                │ SQLite: lab-service/data/lab.sqlite3  │
-                                                │ Files:  lab-service/sandbox/<session>/│
-                                                └──────────────────────────────────────┘
+ Papay (static, :5500)                    Supabase (Papay's project)
+ ┌───────────────────────────┐            ┌──────────────────────────────────────┐
+ │ Admin Dashboard ──link──┐ │            │ Auth, PostgreSQL + RLS               │
+ └─────────────────────────┼─┘            │ lab_* functions (service_role only)  │
+                           │              │ Edge Function: security-lab-gateway  │
+ Security Lab (static, :5600)             │   HMAC-signed, no CORS, holds the    │
+ ┌───────────────────────────┐            │   service_role key in its secrets    │
+ │ security-lab/index.html   │            └───────────────▲──────────────────────┘
+ │ admin signs in with Papay │                            │ signed HTTPS (backend → backend)
+ │ credentials (anon key)    │            ┌───────────────┴──────────────────────┐
+ └────────────┬──────────────┘            │ Lab API: lab-service/ (Flask)        │
+              │ bearer lab session        │ 127.0.0.1:5800, loopback only        │
+              └──────────────────────────▶│ SQLite: data/simulations.sqlite3     │
+                                          └──────────────────────────────────────┘
 ```
 
-* **Frontend:** six pages under `pages/lab-*.html`, modules in `js/lab/`, dark theme
-  scoped to `<body class="lab">` in `css/lab.css`. Pages are lazy-loaded through the
-  existing router and appear as a "Security Lab" group in the existing sidebar.
-* **Backend:** `lab-service/`, a Python 3.10+ Flask app. The engine's only dependency
-  is Flask; pytest is used for the tests.
-* **Data:** local SQLite plus a sandbox folder of generated files. The lab has **no
-  Supabase credentials** and no code path to Papay's wallet. Lab JS never imports
-  `wallet.js`, and an e2e test asserts the wallet balance and ledger are unchanged.
+* **Papay** and the **Security Lab** are separate apps with separate origins. Papay shows
+  admins a link only ("Buka Security Lab"); the old embedded lab pages are gone.
+* The **Lab API never holds database credentials**. It knows one shared secret,
+  `LAB_GATEWAY_SECRET`, which only lets it ask the gateway three questions:
+  `verify_admin`, `list_targets`, `check_target`, plus the event actions
+  `deliver_event`, `update_event_status`, `get_event_status`.
+* The **gateway** (`supabase/functions/security-lab-gateway/`) verifies every request:
+  HMAC-SHA256 over `timestamp.nonce.body`, a 5-minute clock window, a single-use nonce
+  stored in Postgres (replays are refused), a 16 KB body limit and strict parameter
+  validation. Its logic lives in `gateway.js`, a plain module that the e2e tests run
+  unchanged.
+* The **database functions** it calls (`lab_get_admin`, `lab_list_targets`,
+  `lab_check_target`, `lab_gateway_claim_nonce`, migration `0006`) are executable only by
+  `service_role`. Browsers cannot call them, even when signed in as an admin.
 
-### Modules
+### Sign-in
 
-| Module | Responsibility |
-|---|---|
-| `initial_access` | Narrative entry scenarios (phishing attachment, malicious download, compromised credentials, unpatched service) with red flags, missed detections and controls |
-| `ransom_demand` | Simulated ransom demand, pay / decline decision, instructor-chosen attacker response, "decryptor" outcomes |
-| `synthetic_data` | Deterministic (seeded) fictional invoices, payroll, bank statements, tax reports, expense claims, contracts; each file carries a "SYNTHETIC TEST DATA" notice |
-| `simulation_engine` | Session state machine; each step runs in one SQLite transaction |
-| `file_monitor` | SHA-256 baseline comparison, integrity records, detection heuristics |
-| `incident_manager` | Event timeline, incidents (severity, status) |
-| `notification_manager` | In-app alerts and the clearly labelled simulated ransom notice |
-| `mock_payment` | Fictional payments: `pending`, then `confirmed` or `failed` (LAB credits) |
-| `recovery_manager` | Backups, backup verification, restore, original vs restored hashes |
-| `reporting` | Overview stats, session reports, JSON + CSV exports |
-| `api` | `/api/v1` HTTP endpoints with strict validation |
+1. The admin enters their Papay email and password on the Security Lab page.
+2. supabase-js (public anon key) returns a Papay access token.
+3. The page sends it once to `POST /api/v1/session`; the Lab API asks the gateway
+   `verify_admin`, which validates the token with Supabase Auth and checks
+   `role = 'admin'` and `account_status = 'active'` in the database.
+4. Only then does the Lab API issue its own random session token (8 h, in memory). The
+   page signs the Papay session out and keeps only the lab token in `sessionStorage`.
 
-## 2. Simulation lifecycle
+A normal user gets "Only active Papay admins can use the Security Lab". A role stored in
+the browser is never trusted.
 
-| # | Step | What happens (inside `sandbox/<session_id>/` only) |
+## 2. Targeting exactly one opted-in user
+
+A user is eligible only if the account exists, is `active`, has role `user` (never
+`admin`) and has opted in under **Papay → Pengaturan → Simulasi Keamanan**.
+
+* The target picker lists users with ID, name, email, role, status and consent; ineligible
+  rows show the reason and cannot be selected.
+* The API accepts exactly one UUID string in `target_user_id`. Arrays, lists, bulk fields
+  and unknown fields are rejected with 400.
+* Eligibility is checked by Papay (`check_target`) **when the simulation is created and
+  again when it is started**. Revoking consent, suspension or promotion to admin blocks
+  the next start immediately. Each check is written to Papay's `audit_log` with the
+  verified admin as actor.
+
+## 3. Simulation lifecycle
+
+```
+created → running → detected → contained → resolved
+   └──────────┴──────────┴───────────┴──→ stopped
+```
+
+| Type | Severity | What the scenario describes |
 |---|---|---|
-| 1 | Generate | 5–200 synthetic documents created; SHA-256 baseline recorded |
-| – | Backup (optional) | Allowed after Generate and before the attack; copies files and records hashes |
-| 2 | Initial access | Timeline narrative of how the fictional attacker got in (scenario chosen per session). Events only: nothing is sent, downloaded, executed or logged into |
-| 3 | Discovery | Enumerates the session **manifest** (database list) and logs each file |
-| 4 | Analysis | Classifies documents by metadata into low / medium / high sensitivity |
-| 5 | Simulated encryption | Replaces each manifest file with a **plain-text training marker** and sets status `locked`. No cryptography is used |
-| 6 | Detection | File integrity scan: hash mismatches, lock-marker detection, mass-modification heuristic (≥30% of files) |
-| 7 | Notification | Opens an incident, raises an alert, a fictional ransom notice and a **ransom demand pop-up** (see section 2a) |
-| 8 | Recovery | Verifies the backup, restores files not already recovered, compares restored and original SHA-256. Without a backup the remaining files are reported `unrecoverable` |
+| Suspicious Login | medium | Sign-in from an unfamiliar device and country |
+| Phishing Attempt | medium | Look-alike "verify your wallet" email |
+| Unusual Transaction Pattern | high | Rapid fictional transfer attempts (text only) |
+| Ransomware | high | Five **synthetic** documents marked "encrypted (simulated)", a simulated ransom amount |
 
-Steps can't be skipped or repeated (HTTP 409), and a step that fails rolls back.
+* IDs look like `SIM-2026-001`; the simulation ID is also the incident ID.
+* Transitions are enforced server-side (HTTP 409 for anything out of order) and use a
+  compare-and-set update, so two admins cannot advance the same simulation twice.
+* Ransomware: the five documents are rows with a name, kind and status
+  (`unaffected → encrypted_simulated → recovered`). Resolving or stopping marks them
+  recovered (`incident_response`). The ransom amount (default Rp 50.000, virtual) and
+  `payment_status` are stored for the Phase 4/5 wallet payment flow.
+* Each simulation shows what happens, why the alert fires, red flags and recommended
+  defensive actions, plus a timeline.
 
-### 2a. Ransom demand: pay or don't pay
+## 4. Event delivery and the virtual ransom payment
 
-After Notification, a pop-up labelled **Training simulation** shows the demand
-(25,000 per affected file, minimum 50,000, maximum 5,000,000, Papay's QRIS
-limit), a fictional 72-hour deadline, and three choices:
+```
+Admin starts simulation -> Lab re-checks target -> status 'running' + outbox row (one SQLite transaction)
+   -> signed deliver_event -> gateway validates -> lab_ingest_security_event():
+        eligible again? same user if the incident already exists? -> insert security_events + notification
+   -> later steps (detected / contained / resolved / stopped) -> update_event_status
+```
 
-* **Don't pay**: records the decision and opens the Recovery Center.
-* **Pay**: depends on `LAB_REAL_PAYMENT` (see below).
-* **What should a defender do?**: the response checklist.
+* **`public.security_events`** (migration `0007`): one row per incident, `incident_id`
+  unique, `user_id` references `auth.users`, `is_simulation` is always true. RLS lets a user
+  select only their own rows; there are no insert/update/delete grants. Users change only
+  `displayed_at` / `acknowledged_at` through `mark_security_event_displayed` and
+  `acknowledge_security_event`. The table is added to `supabase_realtime` for Phase 5.
+* **Idempotent**: re-delivering an incident returns `duplicate`; delivering the same
+  incident ID for another user is refused (`incident_conflict`) and audited, so a
+  manipulated request can never move an event to a different account.
+* **Eligibility at delivery**: if consent was revoked between start and delivery, Papay
+  answers `target_ineligible`; the Lab marks the delivery **rejected** (final, no retries).
+* **Outbox, logs and retries** (`event_deliveries` in SQLite): each delivery records status
+  (`pending`, `delivered`, `failed`, `rejected`), attempts, last error and the next attempt
+  time. Failures retry with backoff (30 s doubling to 15 min) from a background loop in
+  `run_lab.py` (`LAB_SYNC_INTERVAL`), or immediately with **Retry failed** on the
+  simulation page. Status updates wait until the incident exists in Papay. Failed and
+  rejected deliveries are listed on **Monitoring**.
+* **Virtual ransom payment** (`pay_simulation_ransom(p_incident_id, p_idempotency_key)`):
+  called by the signed-in target for their own ransomware incident. In one transaction it
+  locks the event and the caller's wallet, takes the amount from the incident (never from
+  the browser), checks the balance (and the `balance >= 0` constraint), debits the existing
+  wallet, inserts a row in the existing `transactions` table (`Ransomware Simulation
+  Payment`, status `completed_simulation`, `incident_id`, `reference_id` = event), marks
+  the five synthetic documents `recovered` (`ransom_payment`), sets `payment_status = 'paid'`
+  and sends a notification. A second click (same or new key) returns the original payment;
+  a unique index on `transactions.incident_id` is the last line of defence. Finished
+  incidents and other users' incidents cannot be paid.
+* The Lab reads the payment back (`get_event_status`) when the simulation is opened and in
+  the background loop, then shows **Paid (virtual)** and the recovered documents.
+* Papay's history shows the payment as **Ransomware Simulation Payment** with status
+  **Completed — Simulation** and the incident ID.
 
-Closing the pop-up postpones the decision for that browser tab; the Incidents
-page keeps an **Open demand** button.
+### What the target user sees in Papay
 
-What happens after paying is chosen by the **instructor** when creating the session:
+* **Homepage pop-up** (`js/security-alerts.js`): a **SECURITY ALERT** modal with the
+  **SIMULASI** badge, incident ID, severity, status and time, plus **View Details** and
+  **Acknowledge**. It appears automatically: Supabase Realtime (INSERT on
+  `security_events`, filtered to the user, RLS enforced) with a polling fallback, so no
+  refresh is needed. Each incident is shown once (`displayed_at` is saved when it opens);
+  acknowledged events never return; events that arrived while the user was away are shown
+  after the next login, oldest first, one at a time. Closing with X or Escape keeps the
+  event unacknowledged in the Security Center.
+* **Ransom note** (ransomware only): the five synthetic documents marked
+  "Terenkripsi (simulasi)" and **Pay Ransom**, with a confirmation step. Paying calls
+  `pay_simulation_ransom`, updates the dashboard balance immediately, and shows the
+  documents as Recovered and the payment as Paid.
+* **Security Center** (`pages/security-center.html`): the user's own events with incident
+  ID, type, severity, time, status and acknowledgement; each incident has an overview,
+  what happened, why the alert fired, red flags, a timeline, recommended defensive
+  actions, the ransom note (with Pay Ransom while payable) and **Acknowledge**. Every page
+  states that this was a controlled simulation, not a real compromise.
+* **Dashboard indicators**: a shield button with a badge for unacknowledged alerts, and a
+  "Keamanan Akun" card with the latest event.
 
-| Attacker response | Result |
+## 5. Lab API
+
+| Endpoint | Purpose |
 |---|---|
-| Decryptor works | All locked files come back, verified by SHA-256 |
-| Partial decryption | 60% of locked files come back; the rest need backups |
-| No response | Nothing comes back |
-| Re-extortion | A second demand at twice the amount; paying it yields a partial decryptor |
-| Random | One of the above, picked from the seed and hidden until payment |
+| `GET /api/v1/health` | Public health check |
+| `POST /api/v1/session`, `DELETE /api/v1/session`, `GET /api/v1/me` | Admin sign-in / out |
+| `GET /api/v1/simulation-types` | Scenario catalogue |
+| `GET /api/v1/targets?search=&eligible=1` | Target directory (from Papay) |
+| `GET/POST /api/v1/simulations`, `GET /api/v1/simulations/<id>` | List, create, detail |
+| `POST /api/v1/simulations/<id>/transition` `{"to": …}` | Start, detect, contain, resolve, stop |
+| `POST /api/v1/simulations/<id>/deliveries/retry` | Retry failed deliveries now |
+| `GET /api/v1/deliveries?status=failed` | Delivery log |
+| `GET /api/v1/incidents`, `GET /api/v1/activity`, `GET /api/v1/stats` | Dashboards |
+| `GET /api/v1/reports/simulations.json` / `.csv` | Reports |
 
-The "decryptor" rebuilds originals from the session seed (the generator is
-deterministic), so no decryption exists anywhere; hashes prove which files returned.
+Request security: loopback bind only, Host allow-list (DNS rebinding), Origin allow-list
+(only the Security Lab frontend), admin session on every non-public endpoint, 300
+requests/minute per client and 10 sign-in attempts/minute, 16 KB JSON bodies, unknown
+fields rejected, `nosniff` / `no-store` / `DENY` / `default-src 'none'` headers, CSV
+formula injection neutralised.
 
-**Payment modes**
+A static test fails the build if the service imports anything that could spawn
+processes, open sockets, do file I/O beyond SQLite, delete files or encrypt data, or if
+network code appears outside `papay_gateway.py`.
 
-| `LAB_REAL_PAYMENT` | Pay button does | Papay wallet |
-|---|---|---|
-| `false` (default) | Pays with fictional LAB credits inside the lab | Untouched |
-| `true` | Opens **Papay's own QRIS page** for the training merchant *Papay Security Lab (Training)* with the amount fixed. Papay's success page offers **Kembali ke Security Lab**, which records the payment and shows the attacker's response | Balance is debited; the transaction appears in Riwayat as "Simulasi tebusan (training)" and can be **refunded once** from its detail sheet |
+## 6. Running it
 
-Real-payment mode needs migration `20261129000004_security_lab_training_payments.sql`
-(run it in the Supabase SQL editor after the first three). It adds the training
-merchant, labels its payments, and adds `refund_training_payment()`, which only
-refunds the caller's own training payments, once (enforced by a unique index).
+### Supabase side (once)
 
-**Known limitation:** the lab service deliberately has no Supabase access, so it
-cannot verify Papay payments. It records the Papay transaction code reported by
-the browser and marks the payment **"reported by browser, not verified"** in
-the UI and reports. A code can only be used once.
+1. Apply migrations through `…0007_security_events.sql`.
+2. Generate a secret (32+ random characters), for example:
 
-### Safety guardrails
-* **Path jail** (`sandbox.py`): strict filename pattern, resolved paths must stay inside
-  the session folder, symlinks refused anywhere on the path, `O_NOFOLLOW` on open.
-* **Manifest-only:** the engine only touches files listed in the database for that
-  session; stray files in the sandbox are ignored (covered by a test).
-* **No dangerous imports:** a static test fails the build if the package imports
-  networking, subprocess or cryptography modules, or references Supabase credentials.
-* **Caps:** at most 200 documents per session, 64 KB per document, 100 sessions.
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
 
-## 3. Local API security
+3. Store it as an Edge Function secret and deploy the gateway:
 
-| Control | Implementation |
-|---|---|
-| Loopback only | Binding to any non-loopback host is refused at startup (exit code 2) |
-| Host allow-list | `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (blocks DNS rebinding) |
-| Origin allow-list | CORS only for Papay's local origins (`LAB_ALLOWED_ORIGINS`, loopback values only) |
-| Pairing | Service prints an 8-character code; `POST /pair` exchanges it for a random bearer token (in memory, 8 h). 5 wrong codes locks pairing for 60 s |
-| Validation | Unknown fields rejected; strict types, ranges, patterns; 16 KB body limit; JSON only |
-| Rate limiting | 300 requests per minute per client |
-| Response hardening | `nosniff`, `no-store`, `X-Frame-Options: DENY`, `default-src 'none'` CSP |
-| CSV exports | Formula-injection neutralised (cells starting with `= + - @` are prefixed) |
+   ```bash
+   npx supabase secrets set LAB_GATEWAY_SECRET=<the secret>
+   ```
 
-## 4. Running it
+   ```bash
+   npx supabase functions deploy security-lab-gateway --no-verify-jwt
+   ```
 
-**1. Start the lab service** (from the `papay` folder):
+4. Make at least one admin: `select private.set_user_role('you@example.com', 'admin');`
+
+### Lab API (terminal 1)
 
 ```bash
 cd lab-service
@@ -151,63 +221,57 @@ Activate it (Windows: `.venv\Scripts\activate`; macOS/Linux: `source .venv/bin/a
 pip install -r requirements.txt
 ```
 
+Set the environment (PowerShell shown; use `export` on macOS/Linux):
+
+```powershell
+$env:LAB_GATEWAY_URL = "https://YOUR_PROJECT_REF.supabase.co/functions/v1/security-lab-gateway"
+```
+
+```powershell
+$env:LAB_GATEWAY_SECRET = "<the same secret>"
+```
+
 ```bash
 python run_lab.py
 ```
 
-Keep the terminal open and note the **pairing code** it prints.
+### Security Lab frontend (terminal 2)
 
-**2. Enable the lab in Papay.** In `.env`:
-
-```
-ENABLE_SECURITY_LAB=true
-LAB_API_URL=http://127.0.0.1:5800
-# optional: pay ransom demands through Papay's real payment page (needs migration 0004)
-LAB_REAL_PAYMENT=true
-```
-
-Then regenerate `js/env.js`:
+`./scripts/generate-env.sh` writes `security-lab/config.js` from `.env` (or copy
+`security-lab/config.example.js` by hand). Then:
 
 ```bash
-./scripts/generate-env.sh
+python -m http.server 5600 --directory security-lab
 ```
 
-Without bash, add `ENABLE_SECURITY_LAB: true`, `LAB_API_URL: "http://127.0.0.1:5800"` and
-(optionally) `LAB_REAL_PAYMENT: true` to `js/env.js` by hand.
+Open <http://localhost:5600> and sign in with an admin account. In Papay's `.env` set
+`ENABLE_SECURITY_LAB=true` (and `LAB_APP_URL` if the lab runs elsewhere) so admins see
+the link.
 
-**3. Open Papay** on `http://localhost:5500` (or `http://127.0.0.1:5500`), log in, and
-choose **Security Lab → Overview** in the sidebar (on mobile: **Profil → Pengaturan →
-Papay Security Lab**). Enter the pairing code once per browser tab.
+| Variable | Where | Default | Purpose |
+|---|---|---|---|
+| `LAB_GATEWAY_URL` | lab-service | – (required) | Gateway Edge Function URL (https, or http on loopback) |
+| `LAB_GATEWAY_SECRET` | lab-service + Supabase secret | – (required) | HMAC secret, 32+ chars, never in frontend code |
+| `LAB_PORT` | lab-service | `5800` | API port |
+| `LAB_ALLOWED_ORIGINS` | lab-service | `http://localhost:5600,http://127.0.0.1:5600` | Frontend origins |
+| `LAB_BASE_DIR` | lab-service | `lab-service/` | Where `data/simulations.sqlite3` lives |
+| `LAB_SYNC_INTERVAL` | lab-service | `15` | Seconds between delivery retries / payment read-back |
 
-If you serve Papay on another port, start the service with
-`LAB_ALLOWED_ORIGINS=http://localhost:<port>`.
+To reset lab data, stop the API and delete `lab-service/data/simulations.sqlite3`.
+An older `lab-service/data/lab.sqlite3` or `lab-service/sandbox/` folder from the previous
+ransomware lab is no longer used; you can delete it yourself.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `LAB_PORT` | `5800` | Service port |
-| `LAB_ALLOWED_ORIGINS` | `http://localhost:5500,http://127.0.0.1:5500` | Papay origins allowed to call the API |
-| `LAB_PAIRING_CODE` | random | Fix the code (handy for demos and tests) |
-| `LAB_BASE_DIR` | `lab-service/` | Where `data/` and `sandbox/` are created |
-
-To reset all lab data, stop the service and delete `lab-service/data/` and
-`lab-service/sandbox/`.
-
-## 5. Suggested classroom walkthrough
-1. **Overview:** create "Finance team exercise" (24 documents, entry *Phishing email attachment*,
-   attacker response *Partial decryption*), run **Generate**, then **Create backup**.
-2. Run **Initial access** and open **Incidents** to discuss the red flags and missed detections.
-3. Run **Discovery**, **Analysis** and **Simulated encryption**; watch the timeline.
-4. **File Monitoring:** run an integrity scan and open a document preview to see the marker.
-5. Run **Detection** and **Notification**: the ransom demand pops up. Let the class decide.
-6. If you pay: follow Papay's payment page, return to the lab, and see that only part of the files came back.
-7. **Recovery Center:** verify the backup and restore the rest; compare hashes and "Restored by" sources.
-8. Repeat with *No response* or *Re-extortion* and **without** a backup to show the worst case.
-9. **Security Reports:** compare **Pay vs restore**, export JSON/CSV, then refund the training payment from **Riwayat**.
-
-## 6. Tests
+## 7. Tests
 
 | Suite | Command | Covers |
 |---|---|---|
-| Database (60 + 15 checks) | `tests/run-sql-tests.sh` | Wallet RLS/RPC suite plus training payments: labelling, refund once, idempotency, cross-user refund blocked, unique index, ledger |
-| Lab service (67 tests) | `cd lab-service && python -m pytest` | Host/Origin/token/pairing lockout, loopback-only config, body limits, path jail and symlinks, manifest-only impact, lifecycle order, backup tamper detection, partial recovery, no-backup recovery, payments, reports, CSV injection, static import guard, every initial-access scenario, every attacker response, Papay/LAB payment channels, decline rules, database upgrade |
-| End-to-end (41 journeys) | `cd tests/e2e && LAB_PYTHON=<python with Flask> PGHOST=... node run-e2e.mjs` | All 27 original Papay journeys plus 14 lab journeys, including ransom pop-up, payment on Papay's real QRIS page, return to the lab, partial decryptor, backup recovery, Pay vs restore report, refund in Riwayat, and a final check that the wallet balance is back where it started with only the training payment and its refund recorded |
+| Lab API (47) | `cd lab-service && python -m pytest` | Sign-in (admin, user, bad token, rate limit, sign-out), Host/Origin, body limits, targeting rules (admin, no consent, suspended, unknown, arrays/bulk), consent re-check at start, lifecycle order and stop, ransomware items, reports + CSV injection, gateway client signing against a local server, static safety guard, event delivery (start, status sync, failure + retry without duplicates, backoff, rejected after consent revocation), payment read-back |
+| Gateway (14) | `node --test tests/gateway/gateway.test.mjs` | Signature, tampering, stale timestamp, replay, unknown actions, admin verification, one-UUID targets, event payload validation, no error leakage; shared HMAC vector with Python |
+| Database (+29, +54) | `tests/run-sql-tests.sh` (`40_lab_gateway_tests.sql`, `50_security_events_tests.sql`) | Browser roles cannot call `lab_*`, eligibility reasons, audit entries, suspension/revocation, nonce replay; event ingest idempotency and conflict, RLS owner-only, acknowledge, virtual payment (debit once, ledger, insufficient balance, finished incident, other user), unique payment per incident |
+| End-to-end (+18) | `cd tests/e2e && node run-e2e.mjs` | Real Flask API + real gateway.js + separate lab frontend: admin-only sign-in, eligible targets, UI-bypass attempts refused, full ransomware lifecycle, consent revoked in Papay blocks start, incidents/monitoring/CSV report, mobile layout, sign-out, delivery to Bob only (admin and Data API forgery refused), Bob pays a virtual ransom once and sees it in Riwayat, the Lab reads the payment back, the homepage pop-up (appears without refresh for the target only, shown once, offline queue, acknowledge persists, View Details, Pay Ransom updates the balance at once), the Security Center (own events only, acknowledge, mobile), and the only wallet changes are those virtual payments |
+
+## 8. Known limitations
+
+See [SETUP.md §8](SETUP.md#8-known-limitations): the Realtime path and the Deno wrapper
+of the gateway are not exercised by the automated tests (the polling fallback and
+`gateway.js` are), and lab admin sessions are in memory.

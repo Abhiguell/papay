@@ -193,7 +193,10 @@ pages["pages/dashboard.html"] = app_page("dashboard", "Beranda", f"""      <head
           <h1 id="greeting-name">Halo!</h1>
           <p>Selamat datang di Papay <i data-icon="sparkles" data-size="16"></i></p>
         </div>
-        <a class="icon-btn notif-btn" href="notifications.html" aria-label="Notifikasi"><i data-icon="bell" data-size="24"></i><span class="notif-dot" id="notif-dot" hidden></span></a>
+        <div class="dash-head-actions">
+          <a class="icon-btn notif-btn sec-btn" href="security-center.html" aria-label="Pusat Keamanan" id="sec-btn"><i data-icon="shield-check" data-size="24"></i><span class="notif-dot" id="sec-dot" hidden></span></a>
+          <a class="icon-btn notif-btn" href="notifications.html" aria-label="Notifikasi"><i data-icon="bell" data-size="24"></i><span class="notif-dot" id="notif-dot" hidden></span></a>
+        </div>
       </header>
       <div class="dash-grid">
         <div class="dash-col-main">
@@ -213,12 +216,24 @@ pages["pages/dashboard.html"] = app_page("dashboard", "Beranda", f"""      <head
           </section>
         </div>
         <div class="dash-col-side">
+          <section class="section" aria-labelledby="sec-title">
+            <div class="section-head"><h2 id="sec-title">Keamanan Akun</h2><a class="link-more" href="security-center.html">Pusat Keamanan <i data-icon="chevron-right" data-size="16"></i></a></div>
+            <a class="card sec-card" href="security-center.html" id="sec-status" aria-live="polite">
+              <span class="sec-card-icon"><i data-icon="shield-check" data-size="22"></i></span>
+              <span class="sec-card-body"><strong>Memeriksa status…</strong><small>&nbsp;</small></span>
+            </a>
+          </section>
           <section class="section">
             <div class="section-head"><h2>Transaksi Terbaru</h2><a class="link-more" href="history.html">Lihat Semua <i data-icon="chevron-right" data-size="16"></i></a></div>
             <div class="card list-card" id="recent-tx"></div>
           </section>
         </div>
-      </div>""")
+      </div>""", css=("dashboard", "security"))
+
+# ---------------------------------------------------------------- Security Center
+pages["pages/security-center.html"] = app_page("security-center", "Pusat Keamanan", f"""{back_header("Pusat Keamanan", "dashboard.html")}
+      <p class="sc-summary" id="sc-summary" role="status"></p>
+      <div id="sc-root" aria-live="polite"></div>""", css=("dashboard", "security"), main_class="app-main--narrow")
 
 # ---------------------------------------------------------------- Wallet
 pages["pages/wallet.html"] = app_page("wallet", "Wallet", f"""      <header class="page-header">
@@ -429,11 +444,14 @@ pages["pages/settings.html"] = app_page("settings", "Pengaturan", f"""{back_head
       <nav class="settings-list" aria-label="Pengaturan">
 {srow("profile.html", "user", "Profil Saya", True)}
 {srow("open-security", "shield-check", "Keamanan")}
+{srow("security-center.html", "shield-check", "Pusat Keamanan", True)}
+{srow("open-simulation", "shield-alert", "Simulasi Keamanan")}
 {srow("open-notifications", "bell", "Notifikasi")}
 {srow("payment.html", "credit-card", "Metode Pembayaran", True)}
 {srow("open-help", "circle-help", "Bantuan &amp; FAQ")}
 {srow("open-about", "info", "Tentang Papay")}
-          <a class="settings-row" href="lab-overview.html" id="open-lab" hidden><i data-icon="flask-conical" data-size="22"></i><span class="label">Papay Security Lab</span><i data-icon="chevron-right"></i></a>
+          <a class="settings-row" href="admin.html" id="open-admin" hidden><i data-icon="layout-dashboard" data-size="22"></i><span class="label">Admin Dashboard</span><i data-icon="chevron-right"></i></a>
+          <a class="settings-row" href="#" id="open-lab" target="_blank" rel="noopener" hidden><i data-icon="flask-conical" data-size="22"></i><span class="label">Papay Security Lab</span><i data-icon="chevron-right"></i></a>
       </nav>
       <button type="button" class="btn btn-danger-soft btn-lg btn-block logout-btn" data-logout><i data-icon="log-out" data-size="22"></i> Logout</button>""", main_class="app-main--narrow")
 
@@ -441,28 +459,58 @@ pages["pages/settings.html"] = app_page("settings", "Pengaturan", f"""{back_head
 pages["pages/notifications.html"] = app_page("notifications", "Notifikasi", f"""{back_header("Notifikasi", "dashboard.html", action='<button type="button" class="link-more" id="mark-all">Tandai dibaca</button>')}
       <div class="notif-list" id="notif-list"></div>""", main_class="app-main--narrow")
 
-# ---------------------------------------------------------------- Security Lab
-LAB_PAGES = {
-    "lab-overview": ("Simulation Overview", "Run and track ransomware-behaviour simulations on synthetic documents."),
-    "lab-monitoring": ("File Integrity Monitoring", "Compare SHA-256 baselines and review suspicious modifications."),
-    "lab-incidents": ("Incident Management", "Step through the incident lifecycle, timeline and notifications."),
-    "lab-payment": ("Mock Payment", "A fictional payment flow for discussion. Never connected to your Papay wallet."),
-    "lab-recovery": ("Recovery Center", "Verify backups, restore synthetic documents and compare hashes."),
-    "lab-reports": ("Security Reports", "Incident, integrity, detection and recovery reports with JSON and CSV export."),
-}
-for page_id, (title, subtitle) in LAB_PAGES.items():
-    pages[f"pages/{page_id}.html"] = app_page(page_id, title, f"""      <header class="lab-head">
-        <a class="icon-btn back hide-desktop" href="settings.html" aria-label="Kembali"><i data-icon="chevron-left" data-size="24"></i></a>
-        <div class="lab-head-text">
-          <p class="lab-eyebrow"><i data-icon="flask-conical" data-size="14"></i> Papay Security Lab</p>
-          <h1>{title}</h1>
-          <p class="lab-sub">{subtitle}</p>
+# ---------------------------------------------------------------- Admin Dashboard
+# Visible to everyone as a file, but the data comes only from admin_* RPCs that
+# check the role in the database; non-admins are redirected by app.js.
+pages["pages/admin.html"] = app_page("admin", "Admin Dashboard", """      <header class="admin-head">
+        <div>
+          <p class="admin-eyebrow"><i data-icon="shield-check" data-size="14"></i> Admin</p>
+          <h1>Admin Dashboard</h1>
+          <p class="muted">Ringkasan aplikasi, pengguna dan keamanan. Hanya angka agregat dan data profil dasar yang ditampilkan; saldo dan transaksi pengguna tetap privat.</p>
         </div>
-        <div class="lab-head-actions" id="lab-status"></div>
+        <button type="button" class="btn btn-outline btn-sm" id="admin-refresh"><i data-icon="refresh-cw" data-size="16"></i> Muat ulang</button>
       </header>
-      <nav class="lab-tabs" id="lab-tabs" aria-label="Security Lab sections"></nav>
-      <p class="lab-banner"><i data-icon="shield-check" data-size="16"></i><span>Educational simulation. All documents, incidents and payments are synthetic and stay on this computer.</span></p>
-      <div id="lab-root" class="lab-root" aria-live="polite"></div>""", css=("dashboard", "lab"), body_class="lab")
+      <section aria-label="Ringkasan">
+        <div class="admin-stats" id="admin-stats"></div>
+      </section>
+      <div class="admin-grid">
+        <section class="card card-pad" aria-labelledby="admin-status-title">
+          <div class="section-head"><h2 id="admin-status-title">Status sistem</h2></div>
+          <ul class="admin-status" id="admin-status"></ul>
+        </section>
+        <section class="card card-pad" aria-labelledby="admin-security-title">
+          <div class="section-head"><h2 id="admin-security-title">Keamanan</h2><span id="admin-lab-link"></span></div>
+          <div id="admin-security"></div>
+        </section>
+      </div>
+      <section class="card card-pad admin-section" aria-labelledby="admin-users-title">
+        <div class="section-head"><h2 id="admin-users-title">Manajemen pengguna</h2></div>
+        <form class="admin-filters" id="admin-user-filters" role="search">
+          <div class="input-wrap"><i data-icon="search"></i><label for="f-search" class="sr-only">Cari pengguna</label><input id="f-search" type="search" placeholder="Cari nama, email atau user ID" maxlength="100" autocomplete="off"></div>
+          <div class="admin-filter-row">
+            <div class="input-wrap"><label for="f-role" class="sr-only">Role</label><select id="f-role"><option value="">Semua role</option><option value="user">User</option><option value="admin">Admin</option></select><i data-icon="chevron-down"></i></div>
+            <div class="input-wrap"><label for="f-status" class="sr-only">Status</label><select id="f-status"><option value="">Semua status</option><option value="active">Aktif</option><option value="suspended">Ditangguhkan</option></select><i data-icon="chevron-down"></i></div>
+            <div class="input-wrap"><label for="f-consent" class="sr-only">Persetujuan simulasi</label><select id="f-consent"><option value="">Semua simulasi</option><option value="true">Setuju simulasi</option><option value="false">Belum setuju</option></select><i data-icon="chevron-down"></i></div>
+          </div>
+        </form>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th scope="col">Pengguna</th><th scope="col">User ID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Simulasi</th><th scope="col">Dibuat</th><th scope="col">Login terakhir</th></tr></thead>
+            <tbody id="admin-users-body"></tbody>
+          </table>
+        </div>
+        <div class="admin-pager">
+          <span class="muted" id="admin-users-count" aria-live="polite"></span>
+          <div class="admin-pager-buttons">
+            <button type="button" class="btn btn-outline btn-sm" id="admin-prev"><i data-icon="chevron-left" data-size="16"></i> Sebelumnya</button>
+            <button type="button" class="btn btn-outline btn-sm" id="admin-next">Berikutnya <i data-icon="chevron-right" data-size="16"></i></button>
+          </div>
+        </div>
+      </section>
+      <section class="card card-pad admin-section" aria-labelledby="admin-audit-title">
+        <div class="section-head"><h2 id="admin-audit-title">Log aktivitas keamanan</h2></div>
+        <div id="admin-audit"></div>
+      </section>""", css=("dashboard", "admin"))
 
 for rel, html in pages.items():
     p = ROOT / rel

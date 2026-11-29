@@ -73,7 +73,14 @@ export const TX_TYPES = {
 /** Training ransom payment made from the Security Lab (migration 0004). */
 export const isTrainingPayment = (tx) => tx?.transaction_type === "payment" && String(tx.description || "").startsWith("Simulasi tebusan");
 
+/** Virtual ransom payment of a Security Lab simulation (migration 0007). */
+export const isSimulationPayment = (tx) => tx?.status === "completed_simulation" || Boolean(tx?.incident_id);
+
+const TX_STATUS = { success: "Berhasil", pending: "Diproses", failed: "Gagal", completed_simulation: "Completed — Simulation" };
+export const txStatusLabel = (status) => TX_STATUS[status] || status;
+
 export function txTitle(tx) {
+  if (isSimulationPayment(tx)) return "Ransomware Simulation Payment";
   if (isTrainingPayment(tx)) return "Simulasi tebusan (training)";
   if (tx.transaction_type === "payment") return `Pembayaran QRIS`;
   if (tx.transaction_type === "topup") return tx.description?.startsWith("Top Up") ? tx.description : "Top Up Saldo";
@@ -239,20 +246,19 @@ const SIDE_EXTRA = [
   { id: "topup", label: "Top Up", icon: "circle-plus", href: "topup.html" },
   { id: "payment", label: "Metode Pembayaran", icon: "credit-card", href: "payment.html" },
   { id: "notifications", label: "Notifikasi", icon: "bell", href: "notifications.html" },
+  { id: "security-center", label: "Pusat Keamanan", icon: "shield-check", href: "security-center.html" },
   { id: "settings", label: "Pengaturan", icon: "settings", href: "settings.html" },
 ];
 
-export const LAB_NAV = [
-  { id: "lab-overview", label: "Overview", icon: "layout-dashboard", href: "lab-overview.html" },
-  { id: "lab-monitoring", label: "File Monitoring", icon: "file-search", href: "lab-monitoring.html" },
-  { id: "lab-incidents", label: "Incidents", icon: "shield-alert", href: "lab-incidents.html" },
-  { id: "lab-payment", label: "Mock Payment", icon: "banknote", href: "lab-payment.html" },
-  { id: "lab-recovery", label: "Recovery Center", icon: "rotate-ccw", href: "lab-recovery.html" },
-  { id: "lab-reports", label: "Security Reports", icon: "chart-column", href: "lab-reports.html" },
+// Admin entries are only a UI convenience. The admin page's data comes from
+// RPCs that verify the role in the database, so showing/hiding links here is
+// never what protects anything.
+export const ADMIN_NAV = [
+  { id: "admin", label: "Admin Dashboard", icon: "layout-dashboard", href: "admin.html" },
 ];
 
-export function renderShell(active, { lab = false } = {}) {
-  const navFor = active === "settings" || active === "notifications" || active.startsWith("lab-") ? "profile" : active;
+export function renderShell(active, { admin = false } = {}) {
+  const navFor = ["settings", "notifications", "admin", "security-center"].includes(active) ? "profile" : active;
   const sidebar = $("#sidebar");
   if (sidebar) {
     const link = (n) => `<a class="side-link ${n.id === active ? "is-active" : ""}" href="${n.href}" ${n.id === active ? 'aria-current="page"' : ""}>${icon(n.icon, 20)}<span>${n.label}</span></a>`;
@@ -261,7 +267,7 @@ export function renderShell(active, { lab = false } = {}) {
       <nav class="side-nav" aria-label="Navigasi utama">
         <p class="side-label">Menu</p>${NAV.map(link).join("")}
         <p class="side-label">Layanan</p>${SIDE_EXTRA.map(link).join("")}
-        ${lab ? `<p class="side-label side-label--lab">${icon("flask-conical", 14)} Security Lab</p>${LAB_NAV.map(link).join("")}` : ""}
+        ${admin ? `<p class="side-label">Admin</p>${ADMIN_NAV.map(link).join("")}` : ""}
       </nav>
       <div class="side-footer">
         <button type="button" class="side-link side-logout" data-logout>${icon("log-out", 20)}<span>Logout</span></button>

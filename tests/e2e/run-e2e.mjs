@@ -24,25 +24,37 @@ const SHOTS = path.join(APP, "tests/screenshots");
 const API_PORT = 54331;
 const WEB_PORT = 8091;
 const DB = "papay_e2e";
-const LAB_PORT = 5801;
-const LAB_CODE = "E2ELABCD";
+const LAB_PORT = 5801;          // Security Lab API (Flask)
+const LAB_WEB_PORT = 5601;      // Security Lab frontend (separate app)
+const LAB_BASE = `http://localhost:${LAB_WEB_PORT}`;
+const GATEWAY_SECRET = `e2e-gateway-secret-${"x".repeat(24)}`;
 const LAB_PYTHON = process.env.LAB_PYTHON || "python3";
 const BASE = `http://localhost:${WEB_PORT}`;
 fs.mkdirSync(SHOTS, { recursive: true });
 
 // --------------------------------------------------------------- database
-const psqlEnv = { ...process.env, PGUSER: "postgres" };
-const psql = (args) => execFileSync("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", ...args], { env: psqlEnv, stdio: ["ignore", "ignore", "inherit"] });
-execFileSync("dropdb", ["--if-exists", DB], { env: psqlEnv });
-execFileSync("createdb", [DB], { env: psqlEnv });
-psql(["-d", DB, "-f", path.join(APP, "tests/sql/00_supabase_stub.sql")]);
-for (const f of fs.readdirSync(path.join(APP, "supabase/migrations")).sort()) {
-  psql(["-d", DB, "-f", path.join(APP, "supabase/migrations", f)]);
+// Uses the pg driver (already needed by the mock) instead of the psql CLI, so
+// the suite also runs where only a PostgreSQL server is available.
+const pg = require("pg");
+const pgConn = (database) => new pg.Client({ host: process.env.PGHOST, port: Number(process.env.PGPORT || 5432), user: "postgres", database });
+{
+  const admin = pgConn("postgres");
+  await admin.connect();
+  await admin.query(`drop database if exists ${DB} with (force)`);
+  await admin.query(`create database ${DB}`);
+  await admin.end();
+  const db = pgConn(DB);
+  await db.connect();
+  await db.query(fs.readFileSync(path.join(APP, "tests/sql/00_supabase_stub.sql"), "utf8"));
+  for (const f of fs.readdirSync(path.join(APP, "supabase/migrations")).sort()) {
+    await db.query(fs.readFileSync(path.join(APP, "supabase/migrations", f), "utf8"));
+  }
+  await db.query("alter table auth.users add column encrypted_password text");
+  await db.end();
 }
-psql(["-d", DB, "-c", "alter table auth.users add column encrypted_password text"]);
 
 // --------------------------------------------------------------- servers
-const { server: api, pool } = await startMockSupabase({ port: API_PORT, database: DB, host: process.env.PGHOST });
+const { server: api, pool } = await startMockSupabase({ port: API_PORT, database: DB, host: process.env.PGHOST, gatewaySecret: GATEWAY_SECRET });
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".gif": "image/gif" };
 const nm = (p) => path.join(HERE, "node_modules", p);
@@ -51,7 +63,7 @@ const web = http.createServer((req, res) => {
   const url = new URL(req.url, BASE);
   if (url.pathname === "/js/env.js") {
     res.writeHead(200, { "Content-Type": "text/javascript" });
-    return res.end(`export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", USE_EDGE_FUNCTIONS: false, ENABLE_SECURITY_LAB: true, LAB_API_URL: "http://127.0.0.1:${LAB_PORT}", LAB_REAL_PAYMENT: true };`);
+    return res.end(`export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", USE_EDGE_FUNCTIONS: false, ENABLE_SECURITY_LAB: true, LAB_APP_URL: "${LAB_BASE}", SECURITY_ALERTS_REALTIME: false, SECURITY_ALERT_POLL_MS: 2000 };`);
   }
   let file;
   if (url.pathname.startsWith("/__fonts/")) file = nm("@fontsource/plus-jakarta-sans/files/" + path.basename(url.pathname));
@@ -65,11 +77,35 @@ const web = http.createServer((req, res) => {
 });
 await new Promise((r) => web.listen(WEB_PORT, r));
 
-// Real Security Lab service (Flask) on loopback, with a throwaway data folder.
+// Security Lab frontend: a separate static app on its own origin.
+const LAB_APP = path.join(APP, "security-lab");
+const labWeb = http.createServer((req, res) => {
+  const url = new URL(req.url, LAB_BASE);
+  if (url.pathname === "/config.js") {
+    res.writeHead(200, { "Content-Type": "text/javascript" });
+    return res.end(`export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", LAB_API_URL: "http://127.0.0.1:${LAB_PORT}", PAPAY_URL: "${BASE}" };`);
+  }
+  const file = url.pathname.startsWith("/__fonts/")
+    ? nm("@fontsource/plus-jakarta-sans/files/" + path.basename(url.pathname))
+    : path.join(LAB_APP, decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname));
+  if (!(file.startsWith(LAB_APP) || file.startsWith(HERE)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    res.writeHead(404);
+    return res.end("not found");
+  }
+  res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" });
+  fs.createReadStream(file).pipe(res);
+});
+await new Promise((r) => labWeb.listen(LAB_WEB_PORT, r));
+
+// Real Security Lab API (Flask) on loopback. It reaches "Papay" only through
+// the signed gateway route of the mock (the same gateway.js as production).
 const labDir = fs.mkdtempSync(path.join(os.tmpdir(), "papay-lab-e2e-"));
 const labProc = spawn(LAB_PYTHON, ["run_lab.py"], {
   cwd: path.join(APP, "lab-service"),
-  env: { ...process.env, LAB_PORT: String(LAB_PORT), LAB_PAIRING_CODE: LAB_CODE, LAB_BASE_DIR: labDir, LAB_ALLOWED_ORIGINS: BASE },
+  env: {
+    ...process.env, LAB_PORT: String(LAB_PORT), LAB_BASE_DIR: labDir, LAB_ALLOWED_ORIGINS: LAB_BASE,
+    LAB_GATEWAY_URL: `http://127.0.0.1:${API_PORT}/functions/v1/security-lab-gateway`, LAB_GATEWAY_SECRET: GATEWAY_SECRET,
+  },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let labLog = "";
@@ -81,7 +117,8 @@ for (let i = 0; i < 50; i++) {
 }
 
 // --------------------------------------------------------------- browser
-const browser = await chromium.launch();
+// PW_CHANNEL=msedge (or chrome) drives an installed browser instead of the bundled Chromium.
+const browser = await chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
 const results = [];
 const consoleErrors = [];
 let failures = 0;
@@ -96,20 +133,27 @@ async function newPage(viewport = { width: 390, height: 844 }) {
     if (u.includes("qrcode-generator@1.4.4")) return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(nm("qrcode-generator/qrcode.js"), "utf8") });
     return route.abort();
   });
-  await ctx.route("https://fonts.googleapis.com/**", (route) => route.fulfill({
-    contentType: "text/css",
-    body: [400, 500, 600, 700, 800].map((w) => `@font-face{font-family:"Plus Jakarta Sans";font-weight:${w};font-display:swap;src:url(${BASE}/__fonts/plus-jakarta-sans-latin-${w}-normal.woff2) format("woff2")}`).join("\n"),
-  }));
+  // Serve fonts from the requesting page's own origin (Papay and the Lab have separate CSPs).
+  await ctx.route("https://fonts.googleapis.com/**", (route) => {
+    let origin = BASE;
+    try { origin = new URL(route.request().frame().url()).origin; } catch { /* keep Papay */ }
+    return route.fulfill({
+      contentType: "text/css",
+      body: [400, 500, 600, 700, 800].map((w) => `@font-face{font-family:"Plus Jakarta Sans";font-weight:${w};font-display:swap;src:url(${origin}/__fonts/plus-jakarta-sans-latin-${w}-normal.woff2) format("woff2")}`).join("\n"),
+    });
+  });
   await ctx.route("https://fonts.gstatic.com/**", (r) => r.abort());
   const page = await ctx.newPage();
-  page.on("console", (m) => m.type() === "error" && consoleErrors.push(`${page.url()}: ${m.text()}`));
-  page.on("pageerror", (e) => consoleErrors.push(`${page.url()}: ${e.message}`));
+  page.on("console", (m) => m.type() === "error" && consoleErrors.push(`[${currentStep}] ${page.url()}: ${m.text()}`));
+  page.on("pageerror", (e) => consoleErrors.push(`[${currentStep}] ${page.url()}: ${e.message}`));
   return page;
 }
 
 let page;
 let lab;
+let currentStep = "setup";
 async function step(name, fn) {
+  currentStep = name;
   try {
     await fn();
     results.push(`PASS  ${name}`);
@@ -139,6 +183,7 @@ async function login(page, email, password) {
   await page.fill("#password", password);
   await page.click("#login-form button[type=submit]");
   await page.waitForURL("**/dashboard.html", { timeout: 8000 });
+  await page.waitForSelector("body.is-loaded"); // dashboard finished its initial requests
 }
 async function balanceText(page) {
   await page.waitForFunction(() => /Rp\s?\d/.test(document.querySelector("[data-balance]")?.textContent || ""));
@@ -499,334 +544,542 @@ await step("no horizontal overflow on any page at 360px", async () => {
 });
 
 
-// =============================================================== Security Lab
-let walletBefore;
-async function labPage(name, viewport) {
-  const p = viewport ? await newPage(viewport) : lab;
-  await p.goto(`${BASE}/pages/lab-${name}.html`);
-  return p;
-}
-async function selectByText(p, sel, needle) {
-  const value = await p.$eval(sel, (el, n) => [...el.options].find((o) => o.textContent.includes(n))?.value, needle);
-  if (!value) throw new Error(`no option containing ${needle}`);
-  await p.selectOption(sel, value);
-}
-const waitToast = (p, re) => p.waitForFunction((src) => [...document.querySelectorAll(".toast")].some((t) => new RegExp(src).test(t.textContent)), re.source);
+// =============================================================== Roles & Admin
+// Call the mock Data API directly with the page's own session, the way a user
+// tampering with the frontend (devtools / curl) would.
+const apiAs = (p, pathname, init = {}) => p.evaluate(async ({ url, init }) => {
+  const key = Object.keys(localStorage).find((k) => k.endsWith("-auth-token"));
+  const token = JSON.parse(localStorage.getItem(key)).access_token;
+  const res = await fetch(url, { ...init, headers: { "Content-Type": "application/json", apikey: "anon", Authorization: `Bearer ${token}`, ...(init.headers || {}) } });
+  return { status: res.status, body: await res.text() };
+}, { url: `http://localhost:${API_PORT}${pathname}`, init });
+const waitToastMain = (p, re) => p.waitForFunction((src) => [...document.querySelectorAll(".toast")].some((t) => new RegExp(src).test(t.textContent)), re.source);
+const roleOf = async (email) => (await pool.query("select role, simulation_consent from public.profiles where email = $1", [email])).rows[0];
 
-await step("lab: wallet snapshot before any lab activity", async () => {
-  await pool.query(`select private.dev_credit_wallet('faris@papay.test', 500000, 'Saldo latihan lab')`);
-  const { rows } = await pool.query(`select w.balance, (select count(*) from public.transactions t where t.wallet_id = w.id)::int as n
-    from public.wallets w join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'`);
-  walletBefore = rows[0];
-  expect(walletBefore, "faris wallet exists");
+await step("roles: a normal user is redirected away from the admin dashboard", async () => {
+  await page.goto(`${BASE}/pages/admin.html`);
+  await page.waitForURL("**/dashboard.html", { timeout: 8000 });
+  await page.waitForSelector("body.is-loaded"); // let the dashboard finish loading before navigating on
+  await page.goto(`${BASE}/pages/settings.html`);
+  await page.waitForFunction(() => document.querySelector("#settings-name")?.textContent !== "-");
+  expect(await page.locator("#open-admin").isHidden(), "admin entry hidden for users");
+  expect(await page.locator("#open-lab").isHidden(), "lab entry hidden for users");
 });
 
-await step("lab: sidebar group + settings entry appear when enabled", async () => {
-  lab = await newPage({ width: 1366, height: 900 });
-  await login(lab, "faris@papay.test", "BaruSekali456");
-  await lab.waitForSelector(".side-label--lab");
-  expect((await lab.locator(".sidebar .side-link").allInnerTexts()).includes("File Monitoring"), "lab links in sidebar");
-  await lab.goto(`${BASE}/pages/settings.html`);
-  await lab.waitForSelector("#open-lab:not([hidden])");
-});
-
-await step("lab: pairing rejects a wrong code, then connects", async () => {
-  await labPage("overview");
-  await lab.waitForSelector("#pair-form");
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "30-lab-pairing-desktop");
-  await lab.fill("#pair-code", "WRONGONE");
-  await lab.click("#pair-form button[type=submit]");
-  await waitToast(lab, /incorrect/);
-  await lab.fill("#pair-code", LAB_CODE.toLowerCase());
-  await lab.click("#pair-form button[type=submit]");
-  await lab.waitForSelector(".conn.is-online");
-  await lab.waitForSelector("#new-session");
-});
-
-await step("lab: create a session and run the full lifecycle with a backup", async () => {
-  await lab.click("#new-session");
-  await lab.fill("#ns-name", "Finance team exercise");
-  await lab.fill("#ns-count", "999");
-  await lab.click(".sheet button[type=submit]");
-  await lab.waitForSelector(".sheet .field.has-error");
-  await lab.fill("#ns-count", "12");
-  await lab.fill("#ns-seed", "7");
-  expect(await lab.locator("#ns-access option").count() === 5 && await lab.locator("#ns-response option").count() === 5, "scenario selects");
-  await lab.click(".sheet button[type=submit]");
-  await lab.waitForSelector(".session-card [data-step=generate]");
-  await lab.click(".session-card [data-step=generate]");
-  await lab.waitForSelector(".session-card [data-step=backup]");
-  await lab.click(".session-card [data-step=backup]");
-  await lab.waitForSelector(".session-card [data-step=backup]", { state: "detached" });
-  await lab.waitForSelector(".session-card [data-step=access]");
-  expect((await text(lab, ".session-card")).includes("Entry: Phishing email attachment"), "entry scenario shown");
-  await lab.click(".session-card [data-run-all]");
-  await lab.click("[data-yes]");
-  await lab.waitForFunction(() => document.querySelector(".session-card .status")?.textContent.includes("Recovered"), null, { timeout: 15000 });
-  await lab.waitForFunction(() => document.querySelectorAll(".tile-value")[4]?.textContent === "100%");
-  await lab.waitForSelector("#chart-sessions svg path.bar");
-  await lab.waitForSelector("#chart-severity svg path.bar");
-});
-
-await step("lab: second session without backup, stopped at the incident", async () => {
-  await lab.click("#new-session");
-  await lab.fill("#ns-name", "No backup drill");
-  await lab.fill("#ns-count", "6");
-  await lab.click(".sheet button[type=submit]");
-  await lab.waitForSelector(".session-card:first-child [data-step=generate]");
-  for (const st of ["generate", "access", "discover", "analyze", "impact", "detect", "notify"]) {
-    await lab.click(`.session-card:first-child [data-step=${st}]`);
-    const next = { generate: "access", access: "discover", discover: "analyze", analyze: "impact", impact: "detect", detect: "notify", notify: "recover" }[st];
-    await lab.waitForSelector(`.session-card:first-child [data-step=${next}]`);
+await step("roles: tampering from the browser cannot escalate or read admin data", async () => {
+  const patch = await apiAs(page, "/rest/v1/profiles?email=eq.faris%40papay.test", { method: "PATCH", body: JSON.stringify({ role: "admin" }) });
+  expect(patch.status === 403, `role update should be denied, got ${patch.status}`);
+  const consent = await apiAs(page, "/rest/v1/profiles?email=eq.faris%40papay.test", { method: "PATCH", body: JSON.stringify({ simulation_consent: true }) });
+  expect(consent.status === 403, `direct consent write should be denied, got ${consent.status}`);
+  for (const fn of ["admin_overview", "admin_list_users", "admin_recent_audit"]) {
+    const r = await apiAs(page, `/rest/v1/rpc/${fn}`, { method: "POST", body: "{}" });
+    expect(r.status === 403 && r.body.includes("khusus admin"), `${fn} should refuse a user, got ${r.status}`);
   }
-  // Notification raises the ransom pop-up; closing it postpones the decision.
-  await lab.waitForSelector(".ransom-title");
-  expect(/training simulation/i.test(await lab.locator(".sheet").last().innerText()), "pop-up labelled as training");
-  await lab.keyboard.press("Escape");
-  await lab.waitForSelector(".sheet-backdrop", { state: "detached" });
-  await lab.evaluate(() => document.fonts.ready);
-  await lab.evaluate(() => window.scrollTo(0, 0));
-  await lab.waitForTimeout(300);
-  await shot(lab, "31-lab-overview-desktop");
-  await lab.locator("#chart-sessions svg rect[fill=transparent]").first().hover();
-  await lab.waitForSelector("#chart-sessions .chart-tip:not([hidden])");
-  await lab.click("#chart-sessions .chart-toggle");
-  await lab.waitForSelector("#chart-sessions .table-wrap:not([hidden]) td");
+  const audit = await apiAs(page, "/rest/v1/audit_log", { method: "GET" });
+  expect(audit.status === 403, `audit_log should be unreadable, got ${audit.status}`);
+  // Forging the cached role in page memory/storage changes nothing server-side.
+  await page.evaluate(() => { try { localStorage.setItem("role", "admin"); sessionStorage.setItem("role", "admin"); } catch {} });
+  await page.goto(`${BASE}/pages/admin.html`);
+  await page.waitForURL("**/dashboard.html", { timeout: 8000 });
+  await page.waitForSelector("body.is-loaded"); // let the dashboard finish loading before navigating on
+  expect((await roleOf("faris@papay.test")).role === "user", "role unchanged in database");
 });
 
-await step("lab: incidents page shows lifecycle, incident, alert, simulated notice, timeline", async () => {
-  await labPage("incidents");
-  await lab.waitForSelector(".notice-sim");
-  const notice = await text(lab, ".notice-sim");
-  expect(/Training simulation/i.test(notice) && notice.includes("SIMULATION ONLY") && notice.includes("(training)"), "notice labelled as simulation");
-  expect((await text(lab, "#view")).includes("Attack entry point"), "entry point card");
-  expect((await text(lab, "#view")).includes("Look-alike sender domain"), "red flags listed");
-  expect(!(await lab.locator(".ransom-title").count()), "postponed demand does not pop up again in this tab");
-  expect((await text(lab, ".lab-grid")).includes("Simulated ransomware incident"), "incident listed");
-  expect(await lab.locator(".timeline .feed-item").count() > 10, "timeline populated");
-  await lab.selectOption("#stage", "detect");
-  await lab.waitForFunction(() => [...document.querySelectorAll(".timeline .feed-meta")].every((m) => m.textContent.includes("detect")));
-  await lab.selectOption("#stage", "all");
-  await lab.waitForSelector(".notice-sim");
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "32-lab-incidents-desktop");
+await step("consent: user opts in to security simulations and back out", async () => {
+  await page.goto(`${BASE}/pages/settings.html`);
+  await page.waitForFunction(() => document.querySelector("#settings-name")?.textContent !== "-");
+  await page.click("#open-simulation");
+  await page.waitForSelector("[data-consent]");
+  expect(!(await page.isChecked("[data-consent]")), "consent off by default");
+  await shot(page, "30-consent-sheet");
+  await page.click("[data-consent]");
+  await waitToastMain(page, /ikut simulasi/);
+  expect((await roleOf("faris@papay.test")).simulation_consent === true, "consent stored");
+  await page.reload();
+  await page.click("#open-simulation");
+  expect(await page.isChecked("[data-consent]"), "consent persisted after reload");
+  await page.click("[data-consent]");
+  await waitToastMain(page, /keluar dari simulasi/);
+  expect((await roleOf("faris@papay.test")).simulation_consent === false, "consent revoked");
+  const { rows } = await pool.query("select action from public.audit_log where action like 'simulation.consent_%' order by id");
+  expect(rows.map((r) => r.action).join(",") === "simulation.consent_granted,simulation.consent_revoked", "consent changes audited");
+  await page.keyboard.press("Escape");
 });
 
-await step("lab: file monitoring shows mismatches, scan and document preview", async () => {
-  await labPage("monitoring");
-  await lab.waitForSelector("tr[data-doc]");
-  expect(await lab.locator("tr[data-doc]").count() === 6, "6 docs in no-backup session");
-  expect((await text(lab, "tbody")).includes("Locked (simulated)"), "locked status shown");
-  await lab.click("#scan");
-  await waitToast(lab, /6 mismatched/);
-  await lab.waitForSelector("tr[data-doc]");
-  await lab.click("tr[data-doc] >> nth=0");
-  await lab.waitForSelector(".doc-preview");
-  expect((await text(lab, ".doc-preview")).includes("SIMULATED LOCK - PAPAY SECURITY LAB"), "marker visible in preview");
-  expect((await text(lab, ".doc-preview")).includes("No encryption was performed"), "marker explains no encryption");
-  await shot(lab, "33-lab-monitoring-preview");
-  await lab.keyboard.press("Escape");
+await step("admin: promoted account sees the Admin Dashboard with real data", async () => {
+  // Bob opts in so the consent filter has something to show.
+  await pool.query("update public.profiles set simulation_consent = true, simulation_consent_at = now() where email = 'bob@papay.test'");
+  await pool.query("select private.set_user_role('faris@papay.test', 'admin')");
+  const admin = await newPage({ width: 1366, height: 900 });
+  await login(admin, "faris@papay.test", "BaruSekali456");
+  await admin.waitForSelector("body.is-loaded .sidebar a[href='admin.html']");
+  await admin.click(".sidebar a[href='admin.html']");
+  await admin.waitForURL("**/admin.html");
+  await admin.waitForFunction(() => document.querySelectorAll("#admin-stats .admin-stat").length === 6);
+  const { rows: [counts] } = await pool.query("select (select count(*) from public.profiles)::int u, (select count(*) from public.transactions)::int t");
+  const stats = await admin.locator("#admin-stats").innerText();
+  expect(stats.includes(`Total pengguna\n${counts.u}`), `user count shown (${counts.u})`);
+  expect(stats.includes(`Total transaksi\n${counts.t.toLocaleString("id-ID")}`), "transaction count shown");
+  await admin.waitForFunction(() => document.querySelectorAll("#admin-users-body tr").length >= 2);
+  const table = await admin.locator("#admin-users-body").innerText();
+  expect(table.includes("bob@papay.test") && table.includes("faris@papay.test"), "users listed");
+  expect(!/Rp\s?\d/.test(await admin.locator("main").innerText()), "no balances on the admin page");
+  await admin.fill("#f-search", "bob");
+  await admin.waitForFunction(() => document.querySelectorAll("#admin-users-body tr").length === 1 && document.querySelector("#admin-users-body").textContent.includes("bob@papay.test"));
+  expect((await admin.locator("#admin-users-body").innerText()).includes("Setuju"), "bob shows consent");
+  await admin.fill("#f-search", "");
+  await admin.selectOption("#f-role", "admin");
+  await admin.waitForFunction(() => document.querySelectorAll("#admin-users-body tr").length === 1 && document.querySelector("#admin-users-body").textContent.includes("faris@papay.test"));
+  await admin.selectOption("#f-role", "");
+  await admin.selectOption("#f-consent", "true");
+  await admin.waitForFunction(() => document.querySelectorAll("#admin-users-body tr").length === 1 && document.querySelector("#admin-users-body").textContent.includes("bob@papay.test"));
+  await admin.selectOption("#f-consent", "");
+  await admin.waitForSelector("#admin-audit .admin-audit li");
+  expect((await admin.locator("#admin-audit").innerText()).includes("Pengguna menyetujui simulasi"), "audit log shown");
+  await admin.evaluate(() => document.fonts.ready);
+  await shot(admin, "31-admin-desktop");
+  // An admin still cannot read anyone else's wallet or transactions.
+  const other = await apiAs(admin, "/rest/v1/transactions?select=id,wallet_id", { method: "GET" });
+  const { rows: own } = await pool.query("select count(*)::int n from public.transactions t join public.wallets w on w.id = t.wallet_id join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'");
+  expect(JSON.parse(other.body).length === own[0].n, "admin sees only own transactions");
+  const cannotOptIn = await apiAs(admin, "/rest/v1/rpc/set_simulation_consent", { method: "POST", body: JSON.stringify({ p_consent: true }) });
+  expect(cannotOptIn.status !== 200, "admin cannot opt into simulations");
+  await admin.context().close();
 });
 
-await step("lab: recovery without a backup fails and is reported", async () => {
-  await labPage("recovery");
-  await lab.waitForSelector("#lab-session");
-  await lab.waitForSelector("[data-step=recover]:not([disabled])");
-  expect((await text(lab, "#view")).includes("No backup exists"), "warning about missing backup");
-  await lab.click("[data-step=recover]");
-  await lab.waitForFunction(() => document.querySelectorAll("#view tbody tr").length === 6);
-  expect((await text(lab, "#view tbody")).includes("No backup"), "no_backup results");
-  await selectByText(lab, "#lab-session", "Finance team exercise");
-  await lab.waitForFunction(() => document.querySelectorAll("#view tbody tr").length >= 12);
-  expect(await lab.locator("#view tbody .status--good").count() >= 12, "restored rows marked good");
-  await lab.click("[data-verify]");
-  await waitToast(lab, /Backup verified/);
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "34-lab-recovery-desktop");
-});
-
-await step("lab: mock payment pending -> confirmed / failed, validation", async () => {
-  await labPage("payment");
-  await lab.waitForSelector("#pay-form");
-  await lab.fill("#pay-amount", "0");
-  await lab.click("#pay-form button[type=submit]");
-  await lab.waitForSelector("#pay-form .field.has-error");
-  await lab.fill("#pay-amount", "1500");
-  await selectByText(lab, "#pay-session", "No backup drill");
-  await lab.click("#pay-form button[type=submit]");
-  await lab.waitForSelector("[data-action=confirm]");
-  await lab.click("[data-action=confirm]");
-  await lab.waitForFunction(() => document.querySelector("#history tbody")?.textContent.includes("Confirmed"));
-  await lab.fill("#pay-amount", "250");
-  await lab.click("#pay-form button[type=submit]");
-  await lab.waitForSelector("[data-action=fail]");
-  await lab.click("[data-action=fail]");
-  await lab.waitForFunction(() => document.querySelector("#history tbody")?.textContent.includes("Failed"));
-  expect(/^PLAB-\d{6}-[A-F0-9]{6}$/.test(await text(lab, "#history tbody td.mono")), "reference format");
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "35-lab-payment-desktop");
-});
-
-await step("lab: reports page and JSON/CSV exports", async () => {
-  await labPage("reports");
-  await lab.waitForSelector("#lab-session");
-  await selectByText(lab, "#lab-session", "Finance team exercise");
-  await lab.waitForFunction(() => document.querySelector("#view h2")?.textContent === "Finance team exercise");
-  await lab.waitForSelector("#det-chart svg");
-  let [dl] = await Promise.all([lab.waitForEvent("download"), lab.click("#view [data-name$='-documents.csv']")]);
-  const csv = fs.readFileSync(await dl.path(), "utf8").trim().split("\n");
-  expect(csv.length === 13 && csv[0].startsWith("filename,doc_type"), `documents csv rows ${csv.length}`);
-  expect(csv.slice(1).every((l) => l.endsWith(",restored,backup")), "all restored from backup");
-  [dl] = await Promise.all([lab.waitForEvent("download"), lab.click("#view [data-name$='.json']")]);
-  const rep = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
-  expect(rep.recovery.success_rate === 1 && rep.disclaimer.includes("synthetic"), "json report");
-  [dl] = await Promise.all([lab.waitForEvent("download"), lab.click("[data-name='papay-lab-summary.csv']")]);
-  expect(fs.readFileSync(await dl.path(), "utf8").split("\n")[0].startsWith("session_id"), "summary csv");
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "36-lab-reports-desktop");
-});
-
-
-await step("lab: ransom pop-up -> real Papay payment -> partial decryptor -> refund", async () => {
-  // Prepare a session through the lab API (same service the UI uses).
-  const call = async (method, p, body, token) => {
-    const r = await fetch(`http://127.0.0.1:${LAB_PORT}/api/v1${p}`, {
-      method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(`${p}: ${JSON.stringify(j)}`);
-    return j;
-  };
-  const { token } = await call("POST", "/pair", { code: LAB_CODE });
-  const { session } = await call("POST", "/sessions", { name: "Ransom drill", document_count: 5, seed: 11,
-    access_vector: "compromised_credentials", attacker_response: "partial" }, token);
-  for (const st of ["generate", "backup", "access", "discover", "analyze", "impact", "detect", "notify"]) {
-    await call("POST", `/sessions/${session.id}/steps/${st}`, {}, token);
-  }
-  const before = (await pool.query(`select w.balance from public.wallets w join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'`)).rows[0].balance;
-
-  // The demand pops up on the Incidents page.
-  await lab.goto(`${BASE}/pages/lab-incidents.html?session=${session.id}`);
-  await lab.waitForSelector(".ransom-title");
-  const popup = await lab.locator(".sheet").last().innerText();
-  expect(popup.includes("Rp 125.000") && popup.includes("deducts"), `demand shown in Rupiah with warning: ${popup.slice(0, 200)}`);
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "39-lab-ransom-popup");
-  await lab.click("[data-pay]");
-
-  // Papay's own QRIS page, training merchant, fixed amount, warning.
-  await lab.waitForURL("**/scan.html?*merchant=SECLABTRAIN*");
-  await lab.waitForSelector("#qr-amount");
-  expect((await lab.inputValue("#qr-amount")) === "125.000", "amount fixed from demand");
-  expect((await lab.locator(".sheet").last().innerText()).includes("Papay Security Lab (Training)"), "training merchant");
-  expect(await lab.locator(".sheet .hint-box--warn").count() === 1, "training warning");
-  await shot(lab, "40-papay-training-payment");
-  await lab.click(".sheet button[type=submit]");
-  await lab.waitForSelector("[data-confirm]");
-  expect((await lab.locator(".sheet").last().innerText()).includes("memotong saldo Papay"), "confirm warns about Papay balance");
-  await lab.click("[data-confirm]");
-  await lab.waitForURL("**/success.html?*lab_session=*");
-  await lab.waitForSelector(".success.is-ready");
-  expect((await text(lab, "[data-headline]")) === "Simulasi Tebusan Dibayar", "training success headline");
-  await lab.evaluate(() => document.fonts.ready);
-  await shot(lab, "41-papay-ransom-success");
-
-  // Back to the lab: the payment is recorded and the attacker responds.
-  await lab.click("[data-lab-return]");
-  await lab.waitForSelector(".ransom-title");
-  const outcome = await lab.locator(".sheet").last().innerText();
-  expect(outcome.includes("only partly worked") && outcome.includes("3 of 5"), `partial outcome: ${outcome.slice(0, 160)}`);
-  expect(outcome.includes("not verified"), "papay payment marked unverified");
-  await shot(lab, "42-lab-ransom-outcome");
-  await lab.keyboard.press("Escape");
-  await lab.waitForFunction(() => document.querySelector("#view")?.textContent.includes("Partial decryption"));
-  expect(!new URL(lab.url()).searchParams.get("paid_tx"), "return params cleaned from URL");
-
-  const after = (await pool.query(`select w.balance from public.wallets w join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'`)).rows[0].balance;
-  expect(before - after === 125000, `balance debited by demand (${before} -> ${after})`);
-
-  // Reload must not record the payment twice.
-  await lab.reload();
-  await lab.waitForSelector("#view .lab-table");
-  const demands = await call("GET", `/sessions/${session.id}/demands`, null, token);
-  expect(demands.demands.length === 1 && demands.demands[0].channel === "papay" && demands.demands[0].payment_verified === false, "one unverified papay demand");
-  expect(demands.restored_by_decryptor === 3, "3 files restored by decryptor");
-
-  // Backup restores the rest; report shows the comparison.
-  await lab.goto(`${BASE}/pages/lab-recovery.html?session=${session.id}`);
-  await lab.waitForSelector("[data-step=recover]:not([disabled])");
-  await lab.click("[data-step=recover]");
-  await lab.waitForFunction(() => document.querySelectorAll("#view tbody tr").length >= 6);
-  expect((await text(lab, "#view")).includes("Attacker's decryptor"), "decryptor rows labelled");
-  await lab.goto(`${BASE}/pages/lab-reports.html?session=${session.id}`);
-  await lab.waitForSelector("#det-chart svg");
-  const rep = await text(lab, "#view");
-  expect(rep.includes("Pay vs restore") && rep.includes("Compromised credentials") && rep.includes("not verified"), "report sections");
-  await shot(lab, "43-lab-report-pay-vs-restore");
-
-  // Refund the training payment from Papay's own history.
-  await lab.goto(`${BASE}/pages/history.html`);
-  await lab.waitForSelector("#history-list .tx-row");
-  await lab.click("#history-list .tx-row:has-text('Simulasi tebusan')");
-  await lab.waitForSelector("[data-refund]");
-  await lab.waitForTimeout(350);
-  await shot(lab, "44-papay-refund-training");
-  await lab.click("[data-refund]");
-  await waitToast(lab, /dikembalikan ke saldo Papay/);
-  await lab.waitForSelector("#history-list .tx-row:has-text('Refund simulasi tebusan')");
-  await lab.click("#history-list .tx-row:has-text('Simulasi tebusan (training)')");
-  await lab.waitForSelector("[data-refund-box] .hint-box:has-text('sudah dikembalikan')");
-  await lab.keyboard.press("Escape");
-});
-
-await step("lab: mobile layout with tabs, no overflow on any lab page", async () => {
-  const m = await newPage({ width: 360, height: 780 });
+await step("admin: dashboard works on mobile without horizontal overflow", async () => {
+  const m = await newPage({ width: 360, height: 760 });
   await login(m, "faris@papay.test", "BaruSekali456");
-  await m.goto(`${BASE}/pages/lab-overview.html`);
-  await m.waitForSelector("#pair-form");
-  await m.fill("#pair-code", LAB_CODE);
-  await m.click("#pair-form button[type=submit]");
-  await m.waitForSelector(".session-card");
-  expect(await m.locator(".lab-tabs").isVisible(), "tabs visible on mobile");
+  await m.goto(`${BASE}/pages/settings.html`);
+  await m.waitForSelector("#open-admin:not([hidden])");
+  await m.click("#open-admin");
+  await m.waitForFunction(() => document.querySelectorAll("#admin-users-body tr").length >= 2);
   await m.evaluate(() => document.fonts.ready);
-  await shot(m, "37-lab-overview-mobile");
-  for (const p of ["overview", "monitoring", "incidents", "payment", "recovery", "reports"]) {
-    await m.goto(`${BASE}/pages/lab-${p}.html`);
-    await m.waitForLoadState("networkidle");
-    await m.waitForTimeout(150);
-    const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(overflow <= 0, `lab-${p} overflows by ${overflow}px`);
-  }
-  await m.goto(`${BASE}/pages/lab-incidents.html`);
-  await m.waitForSelector(".notice-sim");
-  await shot(m, "38-lab-incidents-mobile");
+  const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow <= 0, `admin overflows by ${overflow}px`);
+  await shot(m, "32-admin-mobile");
   await m.context().close();
 });
 
-await step("lab: disabled flag hides the lab and redirects lab URLs", async () => {
-  const d = await newPage({ width: 1366, height: 860 });
-  await d.context().route("**/js/env.js", (r) => r.fulfill({ contentType: "text/javascript",
-    body: `export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", USE_EDGE_FUNCTIONS: false };` }));
-  await login(d, "faris@papay.test", "BaruSekali456");
-  expect(!(await d.locator(".side-label--lab").count()), "no lab group");
-  await d.goto(`${BASE}/pages/lab-overview.html`);
-  await d.waitForURL("**/dashboard.html");
-  await d.context().close();
+// =============================================================== Security Lab
+// Separate app on its own origin, admin sign-in verified by Papay through the
+// signed gateway, status-only simulations. At this point Faris is an admin and
+// Bob has opted in (see the admin journeys above).
+let walletBefore;
+const BOB_ID = async () => (await pool.query("select id from public.profiles where email = 'bob@papay.test'")).rows[0].id;
+const FARIS_ID = async () => (await pool.query("select id from public.profiles where email = 'faris@papay.test'")).rows[0].id;
+const waitLabToast = (p, re) => p.waitForFunction((src) => [...document.querySelectorAll("#toasts .toast")].some((t) => new RegExp(src, "i").test(t.textContent)), re.source);
+const labApi = (p, method, pathname, body) => p.evaluate(async ({ url, method, body }) => {
+  const token = sessionStorage.getItem("papay-lab-session");
+  const res = await fetch(url, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}, { url: `http://127.0.0.1:${LAB_PORT}/api/v1${pathname}`, method, body });
+async function labSignIn(p, email, password) {
+  await p.goto(`${LAB_BASE}/#/login`);
+  await p.fill("#email", email);
+  await p.fill("#password", password);
+  await p.click("#login button[type=submit]");
+}
+const walletSnapshot = async () => (await pool.query(`select coalesce(sum(w.balance), 0)::text as total,
+  (select count(*) from public.transactions)::int as tx from public.wallets w`)).rows[0];
+
+await step("lab: wallet snapshot before any lab activity", async () => {
+  walletBefore = await walletSnapshot();
+  expect(walletBefore.tx > 0, "there are transactions to protect");
 });
 
-await step("lab: wallet balance restored; only training payment + refund recorded", async () => {
-  const { rows } = await pool.query(`select w.balance, (select count(*) from public.transactions t where t.wallet_id = w.id)::int as n
-    from public.wallets w join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'`);
-  // Only the training payment and its refund may touch the wallet, and they cancel out.
-  expect(rows[0].balance === walletBefore.balance, `balance changed: ${walletBefore.balance} -> ${rows[0].balance}`);
-  const { rows: extra } = await pool.query(`select t.transaction_type, t.description from public.transactions t
-    join public.wallets w on w.id = t.wallet_id join public.profiles p on p.id = w.user_id
-    where p.email = 'faris@papay.test' order by t.created_at desc limit ${rows[0].n - walletBefore.n}`);
-  expect(rows[0].n - walletBefore.n === 2, `expected exactly 2 lab transactions, got ${rows[0].n - walletBefore.n}`);
-  expect(extra.some((t) => t.transaction_type === "refund") && extra.some((t) => t.description.startsWith("Simulasi tebusan")), "only training payment + refund");
+await step("lab: Papay links admins to the separate Security Lab app", async () => {
+  const p = await newPage({ width: 1366, height: 900 });
+  await login(p, "faris@papay.test", "BaruSekali456");
+  await p.goto(`${BASE}/pages/admin.html`);
+  await p.waitForSelector("#admin-lab-link a");
+  expect((await p.getAttribute("#admin-lab-link a", "href")).startsWith(LAB_BASE), "admin link points at the lab app");
+  await p.goto(`${BASE}/pages/settings.html`);
+  await p.waitForSelector("#open-lab:not([hidden])");
+  expect((await p.getAttribute("#open-lab", "href")).startsWith(LAB_BASE), "settings link points at the lab app");
+  const old = await p.goto(`${BASE}/pages/lab-overview.html`);
+  expect(old.status() === 404, "embedded lab pages are gone from Papay");
+  await p.context().close();
+});
+
+await step("lab: a normal Papay user cannot sign in to the Security Lab", async () => {
+  const p = await newPage({ width: 1366, height: 900 });
+  await labSignIn(p, "bob@papay.test", "Rahasia123");
+  await p.waitForSelector("#login .form-error:not([hidden])");
+  expect(/admins/i.test(await p.locator("#login .form-error").innerText()), "explains admin-only access");
+  const r = await labApi(p, "GET", "/stats");
+  expect(r.status === 401, `no lab session for users (got ${r.status})`);
+  await p.context().close();
+});
+
+await step("lab: admin signs in and sees eligible targets only", async () => {
+  lab = await newPage({ width: 1366, height: 900 });
+  lab.on("dialog", (d) => d.accept());
+  await labSignIn(lab, "faris@papay.test", "BaruSekali456");
+  await lab.waitForFunction(() => document.body.dataset.ready === "overview");
+  expect((await lab.locator(".who").innerText()).includes("faris@papay.test"), "admin shown");
+  expect((await lab.locator(".env-badge").innerText()).toLowerCase().includes("controlled simulation"), "environment labelled");
+  await lab.click("a[href='#/new']");
+  await lab.waitForSelector("#targets tbody tr");
+  const eligible = await lab.locator("#targets tbody").innerText();
+  expect(eligible.includes("bob@papay.test") && !eligible.includes("faris@papay.test"), "only opted-in users listed");
+  await lab.uncheck("#t-eligible");
+  await lab.waitForFunction(() => document.querySelector("#targets tbody")?.textContent.includes("faris@papay.test"));
+  const adminRow = lab.locator("#targets tbody tr", { hasText: "faris@papay.test" });
+  expect(await adminRow.locator("input[type=radio]").isDisabled(), "admin cannot be selected");
+  expect((await adminRow.innerText()).includes("Admin account"), "reason shown");
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "40-lab-targets");
+});
+
+await step("lab: server rejects ineligible, unknown and multiple targets even if the UI is bypassed", async () => {
+  const faris = await FARIS_ID();
+  const bob = await BOB_ID();
+  const asAdmin = await labApi(lab, "POST", "/simulations", { simulation_type: "phishing", target_user_id: faris });
+  expect(asAdmin.status === 409 && asAdmin.body.error.details.reason === "admin_account", "admin target refused");
+  const unknown = await labApi(lab, "POST", "/simulations", { simulation_type: "phishing", target_user_id: "99999999-9999-4999-8999-999999999999" });
+  expect(unknown.status === 409 && unknown.body.error.details.reason === "not_found", "unknown id refused");
+  const many = await labApi(lab, "POST", "/simulations", { simulation_type: "phishing", target_user_id: [bob, faris] });
+  expect(many.status === 400, "arrays refused");
+  const bulk = await labApi(lab, "POST", "/simulations", { simulation_type: "phishing", target_user_ids: [bob] });
+  expect(bulk.status === 400, "bulk field refused");
+  const { rows } = await pool.query("select count(*)::int n from public.audit_log where action = 'lab.target_checked' and actor_id = $1", [faris]);
+  expect(rows[0].n >= 2, "Papay audited the checks with the admin as actor");
+});
+
+let ransomId;
+await step("lab: ransomware simulation for Bob runs the full status-only lifecycle", async () => {
+  await lab.goto(`${LAB_BASE}/#/new`);
+  await lab.waitForSelector("#targets tbody tr");
+  await lab.click(".type-card:has(input[value=ransomware])");
+  await lab.waitForSelector("#ransom-field:not([hidden])");
+  await lab.click("#targets tbody tr:has-text('bob@papay.test') input[type=radio]");
+  expect((await lab.locator("#t-selected").innerText()).includes("bob@papay.test"), "selection shown");
+  await lab.fill("#note", "E2E class exercise");
+  await lab.click("#create-btn");
+  await lab.waitForURL(/#\/simulations\/SIM-\d{4}-\d{3}/);
+  ransomId = decodeURIComponent(lab.url().split("/").pop());
+  await lab.waitForSelector(".stepper");
+  expect((await lab.locator(".eyebrow").innerText()).includes("SIMULATION"), "simulation badge");
+  expect((await lab.locator("main").innerText()).includes("Rp 50.000"), "default virtual ransom shown");
+  for (const [label, status] of [["Start simulation", "Running"], ["Mark detected", "Detected"], ["Contain", "Contained"], ["Resolve", "Resolved"]]) {
+    await lab.click(`button[data-to]:has-text("${label}")`);
+    await waitLabToast(lab, new RegExp(status));
+    await lab.waitForFunction((s) => document.querySelector(".stepper .is-current")?.textContent.includes(s), status);
+    if (status === "Running") {
+      const items = await lab.locator("table:has-text('Recovered by') tbody tr").allInnerTexts();
+      expect(items.length === 5 && items.every((t) => t.includes("Encrypted (simulated)")), "5 synthetic documents marked encrypted (simulated)");
+    }
+  }
+  const items = await lab.locator("table:has-text('Recovered by') tbody tr").allInnerTexts();
+  expect(items.every((t) => t.includes("Recovered")), "documents recovered on resolve");
+  expect(await lab.locator("button[data-to]").count() === 0, "no actions after resolve");
+  const deliveryRows = await lab.locator("table:has-text('Attempts') tbody tr").allInnerTexts();
+  expect(deliveryRows.length === 4 && deliveryRows.every((t) => t.includes("Delivered")), `event + 3 status syncs delivered: ${deliveryRows.join(" | ")}`);
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "41-lab-simulation-detail");
+});
+
+await step("events: the delivered incident reaches only the target's Papay account", async () => {
+  const { rows } = await pool.query(`select e.*, p.email from public.security_events e join public.profiles p on p.id = e.user_id where incident_id = $1`, [ransomId]);
+  expect(rows.length === 1 && rows[0].email === "bob@papay.test", "stored for bob");
+  const e = rows[0];
+  expect(e.is_simulation && e.status === "resolved" && e.severity === "high" && e.ransom_amount === 50000, "event fields synced");
+  expect(e.affected_items.length === 5 && e.affected_items.every((i) => i.recovered_by === "incident_response"), "items recovered by incident response");
+  // The event arrives as "detected", so the later detected-sync is an idempotent no-op.
+  expect(e.timeline.length === 3, `timeline: detected, contained, resolved (${e.timeline.length})`);
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  const mine = JSON.parse((await apiAs(bob, "/rest/v1/security_events?select=incident_id,user_id", { method: "GET" })).body);
+  expect(mine.length === 1 && mine[0].incident_id === ransomId, "bob sees his incident");
+  const notif = await pool.query("select count(*)::int n from public.notifications n join public.profiles p on p.id = n.user_id where p.email = 'bob@papay.test' and n.category = 'security' and n.title like 'SIMULASI:%'");
+  expect(notif.rows[0].n === 1, "bob got one security notification");
+  const forged = await apiAs(bob, "/rest/v1/security_events", { method: "POST", body: JSON.stringify({ incident_id: "SIM-2026-999", user_id: mine[0].user_id, simulation_type: "phishing", title: "Fake alert", message: "Fake alert", severity: "low" }) });
+  expect(forged.status === 403, `browser cannot create events (got ${forged.status})`);
+  await bob.context().close();
+  const admin = await newPage();
+  await login(admin, "faris@papay.test", "BaruSekali456");
+  const theirs = JSON.parse((await apiAs(admin, "/rest/v1/security_events?select=incident_id", { method: "GET" })).body);
+  expect(theirs.length === 0, "admin cannot read bob's incident through the Data API");
+  await admin.context().close();
+});
+
+const PAID_RANSOM = 25000;
+let paidId;
+await step("payment: Bob pays a simulated ransom from his virtual Papay wallet, once", async () => {
+  const created = await labApi(lab, "POST", "/simulations", { simulation_type: "ransomware", target_user_id: await BOB_ID(), ransom_amount: PAID_RANSOM });
+  paidId = created.body.simulation.id;
+  const started = await labApi(lab, "POST", `/simulations/${paidId}/transition`, { to: "running" });
+  expect(started.body.simulation.delivery_status === "delivered", "delivered on start");
+
+  const balanceOf = async (email) => Number((await pool.query("select w.balance from public.wallets w join public.profiles p on p.id = w.user_id where p.email = $1", [email])).rows[0].balance);
+  const before = await balanceOf("bob@papay.test");
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  const pay = await apiAs(bob, "/rest/v1/rpc/pay_simulation_ransom", { method: "POST", body: JSON.stringify({ p_incident_id: paidId, p_idempotency_key: `bob-${paidId}-1` }) });
+  expect(pay.status === 200, `payment accepted: ${pay.body}`);
+  const tx = JSON.parse(pay.body);
+  expect(tx.description === "Ransomware Simulation Payment" && tx.status === "completed_simulation" && tx.incident_id === paidId, "ledger entry");
+  expect(await balanceOf("bob@papay.test") === before - PAID_RANSOM, "balance debited once");
+  const again = JSON.parse((await apiAs(bob, "/rest/v1/rpc/pay_simulation_ransom", { method: "POST", body: JSON.stringify({ p_incident_id: paidId, p_idempotency_key: `bob-${paidId}-2` }) })).body);
+  expect(again.duplicate === true && await balanceOf("bob@papay.test") === before - PAID_RANSOM, "second click does not charge again");
+
+  await bob.goto(`${BASE}/pages/history.html`);
+  await bob.waitForSelector(".tx-row:has-text('Ransomware Simulation Payment')");
+  await bob.click(".tx-row:has-text('Ransomware Simulation Payment')");
+  await bob.waitForSelector(".sheet .tx-detail");
+  const sheet = await bob.locator(".sheet").innerText();
+  expect(sheet.includes("Completed — Simulation") && sheet.includes(paidId), "history shows status and incident ID");
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "44-papay-simulation-payment");
+  await bob.context().close();
+
+  const faris = await newPage();
+  await login(faris, "faris@papay.test", "BaruSekali456");
+  const steal = await apiAs(faris, "/rest/v1/rpc/pay_simulation_ransom", { method: "POST", body: JSON.stringify({ p_incident_id: paidId, p_idempotency_key: "faris-steal-1" }) });
+  expect(steal.status !== 200 && steal.body.includes("tidak ditemukan"), "another user cannot pay bob's incident");
+  await faris.context().close();
+
+  // The Lab reads the payment back and marks the five synthetic documents recovered.
+  await lab.goto(`${LAB_BASE}/#/simulations/${paidId}`);
+  await lab.waitForFunction(() => document.querySelector("main")?.textContent.includes("Paid (virtual)"));
+  const items = await lab.locator("table:has-text('Recovered by') tbody tr").allInnerTexts();
+  expect(items.length === 5 && items.every((t) => t.includes("Recovered") && t.includes("ransom payment")), "documents recovered by payment");
+});
+
+// =============================================================== Homepage pop-up + Security Center
+// The mock has no Realtime server, so these journeys exercise the polling
+// fallback (SECURITY_ALERTS_REALTIME=false, 2 s interval in env.js above).
+const startSim = async (simulation_type, extra = {}) => {
+  const created = await labApi(lab, "POST", "/simulations", { simulation_type, target_user_id: await BOB_ID(), ...extra });
+  expect(created.status === 201, `create ${simulation_type}: ${JSON.stringify(created.body)}`);
+  const started = await labApi(lab, "POST", `/simulations/${created.body.simulation.id}/transition`, { to: "running" });
+  expect(started.body.simulation.delivery_status === "delivered", "delivered");
+  return created.body.simulation.id;
+};
+const popupFor = (p, id, timeout = 15000) => p.waitForSelector(`.alert-modal[data-incident="${id}"]`, { timeout });
+const eventRow = async (id) => (await pool.query("select * from public.security_events where incident_id = $1", [id])).rows[0];
+let popupSecond;
+
+await step("popup: appears automatically without refresh, only for the target user", async () => {
+  // Isolate from earlier journeys: everything Bob already has counts as shown.
+  await pool.query("update public.security_events set displayed_at = coalesce(displayed_at, now())");
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  const faris = await newPage();
+  await login(faris, "faris@papay.test", "BaruSekali456");
+  const id = await startSim("phishing");
+  await popupFor(bob, id);
+  const text = await bob.locator(".alert-modal").innerText();
+  expect(text.includes("SECURITY ALERT") && text.includes("SIMULASI") && text.includes(id), "alert content");
+  expect(text.includes("Sedang") && text.includes("Terdeteksi"), "severity and status");
+  expect((await eventRow(id)).displayed_at, "display saved in the database");
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "50-popup-mobile");
+  await faris.waitForTimeout(5000); // more than two polling rounds
+  expect(await faris.locator(".alert-modal").count() === 0, "no pop-up for an unrelated user");
+  await bob.click(".alert-modal [data-ack]");
+  await bob.waitForSelector(".alert-modal", { state: "detached" });
+  expect((await eventRow(id)).acknowledged_at, "acknowledgement saved");
+  await bob.reload();
+  await bob.waitForSelector("body.is-loaded");
+  await bob.waitForTimeout(4500);
+  expect(await bob.locator(".alert-modal").count() === 0, "acknowledged pop-up does not return after refresh");
+  await faris.context().close();
+  await bob.context().close();
+});
+
+await step("popup: events received while offline show after login, one at a time", async () => {
+  const first = await startSim("suspicious_login");
+  popupSecond = await startSim("unusual_transaction");
+  const bob = await newPage({ width: 1366, height: 900 });
+  await login(bob, "bob@papay.test", "Rahasia123");
+  await popupFor(bob, first);
+  expect(await bob.locator(".alert-modal").count() === 1, "one pop-up at a time");
+  await bob.click(".alert-modal [data-ack]");
+  await popupFor(bob, popupSecond);
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "51-popup-desktop");
+  await bob.click(".alert-modal [data-later]");
+  await bob.waitForSelector(".alert-modal", { state: "detached" });
+  await bob.reload();
+  await bob.waitForSelector("body.is-loaded");
+  await bob.waitForTimeout(4500);
+  expect(await bob.locator(".alert-modal").count() === 0, "each incident is shown only once");
+  const second = await eventRow(popupSecond);
+  expect(second.displayed_at && !second.acknowledged_at, "closed without acknowledging stays pending");
+  await bob.waitForSelector("#sec-dot:not([hidden])");
+  expect((await bob.locator("#sec-status").innerText()).includes("belum dikonfirmasi"), "dashboard shows the pending alert");
+  await bob.context().close();
+});
+
+await step("popup: View Details opens the incident in the Security Center", async () => {
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  const id = await startSim("ransomware", { ransom_amount: 20000 });
+  await popupFor(bob, id);
+  const note = await bob.locator(".alert-modal .ransom-note").innerText();
+  expect(note.includes("RANSOM NOTE") && (note.match(/Terenkripsi \(simulasi\)/g) || []).length === 5, "ransom note lists five encrypted synthetic documents");
+  await bob.click(".alert-modal [data-details]");
+  await bob.waitForURL(`**/security-center.html?incident=${id}`);
+  await bob.waitForSelector(`.sc-detail[data-incident="${id}"]`);
+  const detail = await bob.locator(".sc-detail").innerText();
+  for (const part of ["SIMULASI", "Ini simulasi terkendali", "Apa yang terjadi", "Mengapa peringatan ini muncul", "Timeline", "Tindakan pertahanan yang disarankan", "Pay Ransom"]) {
+    expect(detail.includes(part), `detail shows "${part}"`);
+  }
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "52-security-center-detail");
+  // Stop it from the Lab: the incident can no longer be paid and documents recover.
+  await labApi(lab, "POST", `/simulations/${id}/transition`, { to: "stopped" });
+  await bob.reload();
+  await bob.waitForSelector(".sc-detail");
+  expect((await bob.locator(".sc-detail").innerText()).includes("Simulasi sudah selesai"), "finished incidents offer no payment");
+  await bob.context().close();
+});
+
+const POPUP_RANSOM = 10000;
+await step("popup: Pay Ransom pays from the virtual wallet and updates the balance at once", async () => {
+  const bob = await newPage({ width: 1366, height: 900 });
+  await login(bob, "bob@papay.test", "Rahasia123");
+  const before = await balanceText(bob);
+  const id = await startSim("ransomware", { ransom_amount: POPUP_RANSOM });
+  await popupFor(bob, id);
+  await bob.click(".alert-modal [data-pay]");
+  await bob.click(".alert-modal [data-confirm-pay]");
+  await bob.waitForSelector(".alert-modal .ransom-paid");
+  expect((await bob.locator(".alert-modal .ransom-paid").innerText()).includes("Paid"), "payment status Paid");
+  expect(await bob.locator(".alert-modal .doc-state--ok").count() === 5 && await bob.locator(".alert-modal .doc-state--locked").count() === 0,
+    "five documents recovered");
+  const after = await balanceText(bob);
+  const n = (t) => Number(t.replace(/[^\d]/g, ""));
+  expect(n(before) - n(after) === POPUP_RANSOM, `balance updated without reload: ${before} -> ${after}`);
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "53-popup-paid");
+  const e = await eventRow(id);
+  expect(e.payment_status === "paid" && e.affected_items.every((i) => i.status === "recovered"), "incident paid in Supabase");
+  const tx = (await pool.query("select * from public.transactions where incident_id = $1", [id])).rows;
+  expect(tx.length === 1 && tx[0].description === "Ransomware Simulation Payment" && tx[0].status === "completed_simulation", "one ledger entry");
+  await bob.click(".alert-modal [data-ack]");
+  await bob.waitForSelector(".alert-modal", { state: "detached" });
+  await bob.context().close();
+});
+
+await step("security center: own events only, acknowledgement persists, works on mobile", async () => {
+  const bob = await newPage({ width: 360, height: 760 });
+  await login(bob, "bob@papay.test", "Rahasia123");
+  await bob.goto(`${BASE}/pages/security-center.html`);
+  await bob.waitForSelector(".sc-list .sc-item");
+  const { rows } = await pool.query("select incident_id from public.security_events e join public.profiles p on p.id = e.user_id where p.email = 'bob@papay.test'");
+  expect(await bob.locator(".sc-list .sc-item").count() === rows.length, "lists all of bob's incidents");
+  const list = await bob.locator(".sc-list").innerText();
+  expect(rows.every((r) => list.includes(r.incident_id)), "every incident ID listed");
+  expect(list.includes("Belum dikonfirmasi") && list.includes("Dikonfirmasi"), "acknowledgement state shown");
+  const overflow = await bob.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow <= 0, `security center overflows by ${overflow}px`);
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "54-security-center-mobile");
+  await bob.goto(`${BASE}/pages/security-center.html?incident=${popupSecond}`);
+  await bob.click(".sc-detail [data-ack]");
+  await bob.waitForSelector(".sc-detail .chip-state--ok");
+  await bob.reload();
+  await bob.waitForSelector(".sc-detail .chip-state--ok");
+  expect((await eventRow(popupSecond)).acknowledged_at, "acknowledged from the Security Center");
+  await bob.goto(`${BASE}/pages/dashboard.html`);
+  await bob.waitForSelector("body.is-loaded");
+  const pending = (await pool.query("select count(*)::int n from public.security_events e join public.profiles p on p.id = e.user_id where p.email = 'bob@papay.test' and acknowledged_at is null")).rows[0].n;
+  await bob.waitForFunction((n) => document.querySelector("#sec-status")?.textContent.includes(n ? `${n} peringatan simulasi belum dikonfirmasi` : "Tidak ada peringatan aktif"), pending);
+  await bob.context().close();
+
+  const faris = await newPage();
+  await login(faris, "faris@papay.test", "BaruSekali456");
+  await faris.goto(`${BASE}/pages/security-center.html`);
+  await faris.waitForSelector("#sc-root .empty-state");
+  await faris.goto(`${BASE}/pages/security-center.html?incident=${popupSecond}`);
+  await faris.waitForFunction(() => document.querySelector("#sc-root")?.textContent.includes("tidak ditemukan"));
+  await faris.context().close();
+});
+
+await step("lab: consent revoked in Papay blocks the next start immediately", async () => {
+  const create = await labApi(lab, "POST", "/simulations", { simulation_type: "phishing", target_user_id: await BOB_ID() });
+  expect(create.status === 201, "created while Bob consents");
+  const simId = create.body.simulation.id;
+  // Bob opts out through Papay's own settings UI.
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  await bob.goto(`${BASE}/pages/settings.html`);
+  await bob.waitForFunction(() => document.querySelector("#settings-name")?.textContent !== "-");
+  await bob.click("#open-simulation");
+  await bob.waitForSelector("[data-consent]:checked");
+  await bob.click("[data-consent]");
+  await waitToastMain(bob, /keluar dari simulasi/);
+  await bob.context().close();
+  await lab.goto(`${LAB_BASE}/#/simulations/${simId}`);
+  await lab.click('button[data-to="running"]');
+  await waitLabToast(lab, /not opted into/);
+  expect((await labApi(lab, "GET", `/simulations/${simId}`)).body.simulation.status === "created", "still created");
+  await lab.click('button[data-to="stopped"]');
+  await waitLabToast(lab, /Stopped/);
+  // Bob is no longer offered as a target.
+  const targets = await labApi(lab, "GET", "/targets?eligible=1");
+  expect(!targets.body.users.some((u) => u.email === "bob@papay.test"), "bob not eligible any more");
+});
+
+await step("lab: incidents, monitoring and reports", async () => {
+  await lab.goto(`${LAB_BASE}/#/incidents`);
+  await lab.waitForFunction((id) => document.querySelector("main")?.textContent.includes(id), ransomId);
+  await lab.goto(`${LAB_BASE}/#/monitoring`);
+  await lab.waitForSelector(".feed-item");
+  expect((await lab.locator(".feed").innerText()).includes("signed in to the Security Lab"), "activity log shows sign-in");
+  await lab.goto(`${LAB_BASE}/#/overview`);
+  await lab.waitForSelector(".kpi strong");
+  const stats = (await labApi(lab, "GET", "/stats")).body;
+  expect((await lab.locator(".kpis").innerText()).includes(`Total simulations\n${stats.total_simulations}`), "overview counts match the API");
+  await lab.goto(`${LAB_BASE}/#/reports`);
+  await lab.waitForSelector("table.table--report tbody tr");
+  const [download] = await Promise.all([lab.waitForEvent("download"), lab.click("[data-dl=csv]")]);
+  const csv = fs.readFileSync(await download.path(), "utf8");
+  expect(csv.startsWith("simulation_id,"), `CSV header: ${csv.slice(0, 60)}`);
+  expect(csv.includes(ransomId) && csv.includes("bob@papay.test"), `CSV lists ${ransomId} for bob`);
+  expect(csv.includes(",resolved,"), "CSV has the final status");
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "42-lab-reports");
+});
+
+await step("lab: mobile layout without horizontal overflow", async () => {
+  const m = await newPage({ width: 360, height: 760 });
+  await labSignIn(m, "faris@papay.test", "BaruSekali456");
+  await m.waitForFunction(() => document.body.dataset.ready === "overview");
+  for (const route of ["overview", "simulations", "new", "incidents", "monitoring", "reports", `simulations/${ransomId}`]) {
+    await m.goto(`${LAB_BASE}/#/${route}`);
+    await m.waitForFunction(() => document.body.dataset.ready && !document.querySelector(".skeleton"));
+    await m.waitForLoadState("networkidle");
+    const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow <= 0, `${route} overflows by ${overflow}px`);
+  }
+  await m.goto(`${LAB_BASE}/#/simulations/${ransomId}`);
+  await m.waitForSelector(".stepper");
+  await m.evaluate(() => document.fonts.ready);
+  await shot(m, "43-lab-mobile");
+  await m.context().close();
+});
+
+await step("lab: sign out ends the lab session", async () => {
+  const before = await lab.evaluate(() => sessionStorage.getItem("papay-lab-session"));
+  await lab.click("[data-signout]");
+  await lab.waitForSelector("#login");
+  const r = await fetch(`http://127.0.0.1:${LAB_PORT}/api/v1/me`, { headers: { Authorization: `Bearer ${before}`, Origin: LAB_BASE } });
+  expect(r.status === 401, "old token rejected");
   await lab.context().close();
+});
+
+await step("lab: the only wallet changes are the virtual ransom payments the user chose to make", async () => {
+  const after = await walletSnapshot();
+  expect(Number(after.total) === Number(walletBefore.total) - PAID_RANSOM - POPUP_RANSOM && after.tx === walletBefore.tx + 2,
+    `wallets changed unexpectedly: ${JSON.stringify(walletBefore)} -> ${JSON.stringify(after)}`);
+  const { rows } = await pool.query("select status, incident_id from public.transactions order by created_at desc limit 2");
+  expect(rows.every((r) => r.incident_id && r.status === "completed_simulation"), "the newest transactions are the two simulation payments");
+  const files = fs.readdirSync(labDir, { recursive: true }).map(String).filter((f) => !fs.statSync(path.join(labDir, f)).isDirectory());
+  expect(files.every((f) => path.basename(f).startsWith("simulations.sqlite3")), `lab wrote only its database: ${files.join(", ")}`);
 });
 
 await step("database ledger matches wallet balances", async () => {
@@ -845,9 +1098,12 @@ await step("no console or page errors", async () => {
 // --------------------------------------------------------------- report
 await browser.close();
 labProc.kill();
-fs.rmSync(labDir, { recursive: true, force: true });
+// On Windows the killed lab process may still hold lab.sqlite3 for a moment.
+try { fs.rmSync(labDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+catch (err) { console.log(`note: could not remove ${labDir}: ${err.code}`); }
 api.close();
 web.close();
+labWeb.close();
 await pool.end();
 console.log(results.join("\n"));
 console.log(`\n${results.length - failures}/${results.length} passed. Screenshots: tests/screenshots/`);

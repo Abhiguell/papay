@@ -13,6 +13,12 @@ out="$(run tests/sql/10_wallet_tests.sql || true)"; echo "$out"
 echo "$out" | grep -q "ALL SQL TESTS PASSED" || { echo "SQL TESTS FAILED"; exit 1; }
 out="$(run tests/sql/20_training_payment_tests.sql || true)"; echo "$out"
 echo "$out" | grep -q "TRAINING PAYMENT TESTS PASSED" || { echo "TRAINING PAYMENT TESTS FAILED"; exit 1; }
+out="$(run tests/sql/30_roles_admin_tests.sql || true)"; echo "$out"
+echo "$out" | grep -q "ROLE AND ADMIN TESTS PASSED" || { echo "ROLE AND ADMIN TESTS FAILED"; exit 1; }
+out="$(run tests/sql/40_lab_gateway_tests.sql || true)"; echo "$out"
+echo "$out" | grep -q "LAB GATEWAY TESTS PASSED" || { echo "LAB GATEWAY TESTS FAILED"; exit 1; }
+out="$(run tests/sql/50_security_events_tests.sql || true)"; echo "$out"
+echo "$out" | grep -q "SECURITY EVENT TESTS PASSED" || { echo "SECURITY EVENT TESTS FAILED"; exit 1; }
 
 # Concurrency: 10 parallel QRIS payments of Rp 30.000 against a Rp 100.000 balance.
 # Exactly 3 must succeed and the balance must end at Rp 10.000.

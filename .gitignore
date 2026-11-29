@@ -5,3 +5,5 @@ tests/screenshots/
 .DS_Store
 supabase/.temp/
 supabase/.branches/
+security-lab/config.js
+lab-service/data/

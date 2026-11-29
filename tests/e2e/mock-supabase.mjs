@@ -4,6 +4,8 @@
 //  - /auth/v1/*  minimal GoTrue-compatible endpoints (signup, password login,
 //                refresh, user, logout, recover). Users are real auth.users rows,
 //                so the signup trigger creates profile + wallet.
+//  - /functions/v1/security-lab-gateway  the real gateway.js, calling the lab_*
+//                functions as service_role (like the deployed Edge Function).
 //  - /rest/v1/*  the subset of PostgREST that supabase-js uses in this app.
 //                Every request runs inside a transaction as role `authenticated`
 //                (or `anon`) with request.jwt.claims set, so Row Level Security,
@@ -14,6 +16,8 @@
 import http from "node:http";
 import crypto from "node:crypto";
 import pg from "pg";
+// The REAL gateway logic, exactly as deployed in the Edge Function.
+import { handleGatewayRequest } from "../../supabase/functions/security-lab-gateway/gateway.js";
 
 pg.types.setTypeParser(1700, (v) => (v === null ? null : Number(v))); // numeric -> number like PostgREST
 
@@ -130,7 +134,7 @@ async function withRole(pool, claims, fn) {
 }
 
 // ----------------------------------------------------------------- server
-export function startMockSupabase({ port, database, host }) {
+export function startMockSupabase({ port, database, host, gatewaySecret = "" }) {
   const pool = new pg.Pool({ database, host, port: Number(process.env.PGPORT || 5432), user: "postgres", max: 10 });
   const refreshTokens = new Map();
 
@@ -204,6 +208,41 @@ export function startMockSupabase({ port, database, host }) {
       }
       if (url.pathname === "/auth/v1/logout") return send(res, 204);
       if (url.pathname === "/auth/v1/recover") return send(res, 200, {});
+
+      // ------------------------------------------------------------- lab gateway
+      if (url.pathname === "/functions/v1/security-lab-gateway") {
+        const result = await handleGatewayRequest(
+          { method: req.method, header: (n) => req.headers[n.toLowerCase()] ?? null, bodyText: raw },
+          {
+            secret: gatewaySecret,
+            now: () => Date.now(),
+            rpc: async (fn, args) => {
+              if (!IDENT.test(fn)) return { error: { message: "bad function" } };
+              const keys = Object.keys(args);
+              const client = await pool.connect();
+              try {
+                await client.query("begin");
+                await client.query("set local role service_role");
+                const r = await client.query(`select public."${fn}"(${keys.map((k, i) => `"${k}" => $${i + 1}`).join(", ")}) as r`, keys.map((k) => args[k]));
+                await client.query("commit");
+                return { data: r.rows[0].r };
+              } catch (err) {
+                await client.query("rollback").catch(() => {});
+                return { error: { message: err.message } };
+              } finally {
+                client.release();
+              }
+            },
+            getUser: async (token) => {
+              let c;
+              try { c = JSON.parse(Buffer.from(String(token).split(".")[1], "base64url").toString()); } catch { return null; }
+              if (!c.sub || c.role !== "authenticated" || c.exp < Date.now() / 1000) return null;
+              const { rows } = await pool.query("select id from auth.users where id = $1", [c.sub]);
+              return rows[0] || null;
+            },
+          });
+        return send(res, result.status, result.body);
+      }
 
       // ------------------------------------------------------------- rpc
       const claims = claimsFrom(req);

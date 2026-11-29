@@ -3,3 +3,7 @@ project_id = "papay"
 
 [functions.wallet-operations]
 verify_jwt = true
+
+[functions.security-lab-gateway]
+# Authenticated by HMAC signature from the lab service, not by a user JWT.
+verify_jwt = false

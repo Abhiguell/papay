@@ -2,7 +2,7 @@
 import { supabase, friendlyError } from "./supabase.js";
 import {
   $, $$, icon, toast, formatIDR, formatDateTime, openSheet, txRow, txTitle, TX_TYPES,
-  emptyState, skeletonRows, escapeHtml, go, isTrainingPayment, newIdempotencyKey, setBusy, pageUrl,
+  emptyState, skeletonRows, escapeHtml, go, isTrainingPayment, newIdempotencyKey, setBusy, txStatusLabel,
 } from "./ui.js";
 
 const CATEGORY = {
@@ -23,8 +23,9 @@ export function openTransactionDetail(tx, { onChange } = {}) {
     ["Tanggal", formatDateTime(tx.created_at)],
     ["Metode", tx.payment_method],
     ["Keterangan", tx.description],
+    tx.incident_id && ["ID insiden", tx.incident_id],
     ["Saldo akhir", formatIDR(tx.balance_after)],
-    ["Status", tx.status === "success" ? "Berhasil" : tx.status === "pending" ? "Diproses" : "Gagal"],
+    ["Status", txStatusLabel(tx.status)],
   ].filter(Boolean);
 
   const sheet = openSheet({
@@ -33,7 +34,8 @@ export function openTransactionDetail(tx, { onChange } = {}) {
       <span class="tx-detail-icon tx-icon--${meta.tone}">${icon(meta.icon, 26)}</span>
       <p class="tx-detail-title">${escapeHtml(txTitle(tx))}</p>
       <p class="tx-detail-amount tx-amount--${meta.tone}">${tx.direction === "credit" ? "+" : "-"}${formatIDR(tx.amount)}</p>
-      <span class="badge badge--${tx.status}">${tx.status === "success" ? "Berhasil" : tx.status}</span>
+      <span class="badge badge--${escapeHtml(tx.status)}">${escapeHtml(txStatusLabel(tx.status))}</span>
+      ${tx.incident_id ? `<p class="hint-box">${icon("shield-alert", 18)}<span>Pembayaran simulasi dengan saldo virtual. Di dunia nyata, membayar tebusan tidak menjamin file kembali.</span></p>` : ""}
       <dl class="detail-list">${rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
       <div class="code-box">
         <span><small>Kode transaksi</small><strong>${escapeHtml(tx.transaction_code)}</strong></span>
@@ -235,22 +237,7 @@ export async function initSuccessPage() {
   $("[data-amount]", root).textContent = formatIDR(tx.amount);
   $("[data-rows]", root).innerHTML = rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join("");
 
-  // Returning from a Security Lab ransom demand paid with Papay.
-  const params = new URLSearchParams(location.search);
-  const hex = /^[a-f0-9]{32}$/;
-  if (isTrainingPayment(tx)) {
-    $("[data-headline]", root).textContent = "Simulasi Tebusan Dibayar";
-    if (hex.test(params.get("lab_session") || "") && hex.test(params.get("lab_demand") || "")) {
-      const back = new URL(pageUrl("lab-incidents.html"));
-      back.searchParams.set("session", params.get("lab_session"));
-      back.searchParams.set("demand", params.get("lab_demand"));
-      back.searchParams.set("paid_tx", tx.transaction_code);
-      const home = $(".success .btn-primary", root);
-      home.classList.replace("btn-primary", "btn-outline");
-      home.insertAdjacentHTML("beforebegin", `<a class="btn btn-primary btn-lg btn-block" data-lab-return href="${back.href}">${icon("flask-conical", 18)} Kembali ke Security Lab</a>`);
-      $("[data-lab-return]", root).style.marginTop = "26px";
-      home.style.marginTop = "10px";
-    }
-  }
+  // Legacy training payments (migration 0004) keep their own headline.
+  if (isTrainingPayment(tx)) $("[data-headline]", root).textContent = "Simulasi Tebusan Dibayar";
   root.classList.add("is-ready");
 }

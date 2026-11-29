@@ -1,7 +1,9 @@
-# Papay Security Lab service
+# Papay Security Lab API
 
-Local, educational ransomware-behaviour simulation service for Papay. All data
-is synthetic; nothing is encrypted, and nothing outside `sandbox/` is touched.
+Flask + SQLite API for controlled, status-only security simulations. It listens on
+loopback only, accepts browser requests only from the Security Lab frontend
+(`security-lab/`), and reaches Papay exclusively through the signed
+`security-lab-gateway` Edge Function. No files are touched and no money moves.
 
 ```bash
 python -m venv .venv
@@ -12,6 +14,8 @@ Activate it (Windows: `.venv\Scripts\activate`; macOS/Linux: `source .venv/bin/a
 ```bash
 pip install -r requirements.txt
 ```
+
+Set `LAB_GATEWAY_URL` and `LAB_GATEWAY_SECRET`, then:
 
 ```bash
 python run_lab.py

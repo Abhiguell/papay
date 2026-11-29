@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Papay - dompet digital. Bayar lebih mudah, hidup lebih praktis.">
+  <meta name="theme-color" content="#1769E8">
+  <title>Admin Dashboard - Papay</title>
+  <link rel="icon" href="../assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/components.css">
+  <link rel="stylesheet" href="../css/dashboard.css">
+  <link rel="stylesheet" href="../css/admin.css">
+  <script type="module" src="../js/app.js"></script>
+</head>
+<body data-page="admin">
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="app-main " id="main">
+      <header class="admin-head">
+        <div>
+          <p class="admin-eyebrow"><i data-icon="shield-check" data-size="14"></i> Admin</p>
+          <h1>Admin Dashboard</h1>
+          <p class="muted">Ringkasan aplikasi, pengguna dan keamanan. Hanya angka agregat dan data profil dasar yang ditampilkan; saldo dan transaksi pengguna tetap privat.</p>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" id="admin-refresh"><i data-icon="refresh-cw" data-size="16"></i> Muat ulang</button>
+      </header>
+      <section aria-label="Ringkasan">
+        <div class="admin-stats" id="admin-stats"></div>
+      </section>
+      <div class="admin-grid">
+        <section class="card card-pad" aria-labelledby="admin-status-title">
+          <div class="section-head"><h2 id="admin-status-title">Status sistem</h2></div>
+          <ul class="admin-status" id="admin-status"></ul>
+        </section>
+        <section class="card card-pad" aria-labelledby="admin-security-title">
+          <div class="section-head"><h2 id="admin-security-title">Keamanan</h2><span id="admin-lab-link"></span></div>
+          <div id="admin-security"></div>
+        </section>
+      </div>
+      <section class="card card-pad admin-section" aria-labelledby="admin-users-title">
+        <div class="section-head"><h2 id="admin-users-title">Manajemen pengguna</h2></div>
+        <form class="admin-filters" id="admin-user-filters" role="search">
+          <div class="input-wrap"><i data-icon="search"></i><label for="f-search" class="sr-only">Cari pengguna</label><input id="f-search" type="search" placeholder="Cari nama, email atau user ID" maxlength="100" autocomplete="off"></div>
+          <div class="admin-filter-row">
+            <div class="input-wrap"><label for="f-role" class="sr-only">Role</label><select id="f-role"><option value="">Semua role</option><option value="user">User</option><option value="admin">Admin</option></select><i data-icon="chevron-down"></i></div>
+            <div class="input-wrap"><label for="f-status" class="sr-only">Status</label><select id="f-status"><option value="">Semua status</option><option value="active">Aktif</option><option value="suspended">Ditangguhkan</option></select><i data-icon="chevron-down"></i></div>
+            <div class="input-wrap"><label for="f-consent" class="sr-only">Persetujuan simulasi</label><select id="f-consent"><option value="">Semua simulasi</option><option value="true">Setuju simulasi</option><option value="false">Belum setuju</option></select><i data-icon="chevron-down"></i></div>
+          </div>
+        </form>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th scope="col">Pengguna</th><th scope="col">User ID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Simulasi</th><th scope="col">Dibuat</th><th scope="col">Login terakhir</th></tr></thead>
+            <tbody id="admin-users-body"></tbody>
+          </table>
+        </div>
+        <div class="admin-pager">
+          <span class="muted" id="admin-users-count" aria-live="polite"></span>
+          <div class="admin-pager-buttons">
+            <button type="button" class="btn btn-outline btn-sm" id="admin-prev"><i data-icon="chevron-left" data-size="16"></i> Sebelumnya</button>
+            <button type="button" class="btn btn-outline btn-sm" id="admin-next">Berikutnya <i data-icon="chevron-right" data-size="16"></i></button>
+          </div>
+        </div>
+      </section>
+      <section class="card card-pad admin-section" aria-labelledby="admin-audit-title">
+        <div class="section-head"><h2 id="admin-audit-title">Log aktivitas keamanan</h2></div>
+        <div id="admin-audit"></div>
+      </section>
+    </main>
+  </div>
+  <nav class="bottom-nav" id="bottom-nav"></nav>
+</body>
+</html>
