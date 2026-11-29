@@ -32,9 +32,10 @@ def head(title, css, prefix="../", desc="Papay - dompet digital. Bayar lebih mud
   <script type="module" src="{prefix}js/app.js"></script>
 </head>"""
 
-def app_page(page, title, main, css=("dashboard",), main_class=""):
+def app_page(page, title, main, css=("dashboard",), main_class="", body_class=""):
+    body_cls = f' class="{body_class}"' if body_class else ""
     return f"""{head(title + " - Papay", list(css))}
-<body data-page="{page}">
+<body data-page="{page}"{body_cls}>
   <div class="app">
     <aside class="sidebar" id="sidebar"></aside>
     <main class="app-main {main_class}" id="main">
@@ -432,12 +433,36 @@ pages["pages/settings.html"] = app_page("settings", "Pengaturan", f"""{back_head
 {srow("payment.html", "credit-card", "Metode Pembayaran", True)}
 {srow("open-help", "circle-help", "Bantuan &amp; FAQ")}
 {srow("open-about", "info", "Tentang Papay")}
+          <a class="settings-row" href="lab-overview.html" id="open-lab" hidden><i data-icon="flask-conical" data-size="22"></i><span class="label">Papay Security Lab</span><i data-icon="chevron-right"></i></a>
       </nav>
       <button type="button" class="btn btn-danger-soft btn-lg btn-block logout-btn" data-logout><i data-icon="log-out" data-size="22"></i> Logout</button>""", main_class="app-main--narrow")
 
 # ---------------------------------------------------------------- Notifications
 pages["pages/notifications.html"] = app_page("notifications", "Notifikasi", f"""{back_header("Notifikasi", "dashboard.html", action='<button type="button" class="link-more" id="mark-all">Tandai dibaca</button>')}
       <div class="notif-list" id="notif-list"></div>""", main_class="app-main--narrow")
+
+# ---------------------------------------------------------------- Security Lab
+LAB_PAGES = {
+    "lab-overview": ("Simulation Overview", "Run and track ransomware-behaviour simulations on synthetic documents."),
+    "lab-monitoring": ("File Integrity Monitoring", "Compare SHA-256 baselines and review suspicious modifications."),
+    "lab-incidents": ("Incident Management", "Step through the incident lifecycle, timeline and notifications."),
+    "lab-payment": ("Mock Payment", "A fictional payment flow for discussion. Never connected to your Papay wallet."),
+    "lab-recovery": ("Recovery Center", "Verify backups, restore synthetic documents and compare hashes."),
+    "lab-reports": ("Security Reports", "Incident, integrity, detection and recovery reports with JSON and CSV export."),
+}
+for page_id, (title, subtitle) in LAB_PAGES.items():
+    pages[f"pages/{page_id}.html"] = app_page(page_id, title, f"""      <header class="lab-head">
+        <a class="icon-btn back hide-desktop" href="settings.html" aria-label="Kembali"><i data-icon="chevron-left" data-size="24"></i></a>
+        <div class="lab-head-text">
+          <p class="lab-eyebrow"><i data-icon="flask-conical" data-size="14"></i> Papay Security Lab</p>
+          <h1>{title}</h1>
+          <p class="lab-sub">{subtitle}</p>
+        </div>
+        <div class="lab-head-actions" id="lab-status"></div>
+      </header>
+      <nav class="lab-tabs" id="lab-tabs" aria-label="Security Lab sections"></nav>
+      <p class="lab-banner"><i data-icon="shield-check" data-size="16"></i><span>Educational simulation. All documents, incidents and payments are synthetic and stay on this computer.</span></p>
+      <div id="lab-root" class="lab-root" aria-live="polite"></div>""", css=("dashboard", "lab"), body_class="lab")
 
 for rel, html in pages.items():
     p = ROOT / rel

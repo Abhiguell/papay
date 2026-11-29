@@ -1,0 +1,3 @@
+# Papay Security Lab service. Python 3.10+.
+Flask==3.0.3
+pytest==8.3.3

@@ -119,6 +119,8 @@ export function toast(message, type = "info", timeout = 3600) {
     document.body.appendChild(host);
   }
   const iconName = { success: "circle-check", error: "circle-alert", info: "info" }[type] || "info";
+  // Keep at most 3 toasts on screen so bursts of actions never cover the page.
+  while (host.children.length >= 3) host.firstElementChild.remove();
   const el = document.createElement("div");
   el.className = `toast toast--${type}`;
   el.innerHTML = `${icon(iconName, 18)}<span>${escapeHtml(message)}</span>`;
@@ -234,8 +236,17 @@ const SIDE_EXTRA = [
   { id: "settings", label: "Pengaturan", icon: "settings", href: "settings.html" },
 ];
 
-export function renderShell(active) {
-  const navFor = active === "settings" || active === "notifications" ? "profile" : active;
+export const LAB_NAV = [
+  { id: "lab-overview", label: "Overview", icon: "layout-dashboard", href: "lab-overview.html" },
+  { id: "lab-monitoring", label: "File Monitoring", icon: "file-search", href: "lab-monitoring.html" },
+  { id: "lab-incidents", label: "Incidents", icon: "shield-alert", href: "lab-incidents.html" },
+  { id: "lab-payment", label: "Mock Payment", icon: "banknote", href: "lab-payment.html" },
+  { id: "lab-recovery", label: "Recovery Center", icon: "rotate-ccw", href: "lab-recovery.html" },
+  { id: "lab-reports", label: "Security Reports", icon: "chart-column", href: "lab-reports.html" },
+];
+
+export function renderShell(active, { lab = false } = {}) {
+  const navFor = active === "settings" || active === "notifications" || active.startsWith("lab-") ? "profile" : active;
   const sidebar = $("#sidebar");
   if (sidebar) {
     const link = (n) => `<a class="side-link ${n.id === active ? "is-active" : ""}" href="${n.href}" ${n.id === active ? 'aria-current="page"' : ""}>${icon(n.icon, 20)}<span>${n.label}</span></a>`;
@@ -244,10 +255,12 @@ export function renderShell(active) {
       <nav class="side-nav" aria-label="Navigasi utama">
         <p class="side-label">Menu</p>${NAV.map(link).join("")}
         <p class="side-label">Layanan</p>${SIDE_EXTRA.map(link).join("")}
+        ${lab ? `<p class="side-label side-label--lab">${icon("flask-conical", 14)} Security Lab</p>${LAB_NAV.map(link).join("")}` : ""}
       </nav>
       <div class="side-footer">
         <button type="button" class="side-link side-logout" data-logout>${icon("log-out", 20)}<span>Logout</span></button>
       </div>`;
+    sidebar.querySelector(".side-link.is-active")?.scrollIntoView({ block: "nearest" });
   }
   const bottom = $("#bottom-nav");
   if (bottom) {

@@ -1,5 +1,5 @@
 // Entry point for every page: <body data-page="..."> selects the initializer.
-import { supabase, isConfigured, friendlyError } from "./supabase.js";
+import { supabase, isConfigured, friendlyError, config } from "./supabase.js";
 import {
   $, $$, icon, hydrateIcons, logoMark, renderShell, showConfigError, toast, openSheet, setBusy,
   setFieldError, escapeHtml, initials, txRow, emptyState, skeletonRows, formatDateTime,
@@ -100,6 +100,7 @@ async function initSettings(user) {
   $("#settings-name").textContent = profile.full_name;
   $("#settings-email").textContent = profile.email;
   $("#settings-avatar").textContent = initials(profile.full_name);
+  if (config.securityLab) $("#open-lab")?.removeAttribute("hidden");
 
   $("#open-security").addEventListener("click", () => {
     const form = document.createElement("form");
@@ -250,6 +251,15 @@ const PRIVATE = {
   notifications: initNotifications,
 };
 
+// Papay Security Lab pages: loaded on demand, only when the lab is enabled.
+// They talk exclusively to the local lab service, never to the wallet RPCs.
+const LAB_PAGES = ["overview", "monitoring", "incidents", "payment", "recovery", "reports"];
+if (config.securityLab) {
+  for (const name of LAB_PAGES) {
+    PRIVATE[`lab-${name}`] = (user) => import(`./lab/${name}.js`).then((m) => m.init(user));
+  }
+}
+
 async function boot() {
   hydrateIcons();
   $$("[data-logo]").forEach((el) => (el.innerHTML = logoMark(Number(el.dataset.logo) || 64)));
@@ -258,9 +268,13 @@ async function boot() {
   const page = document.body.dataset.page;
   try {
     if (PUBLIC[page]) return await PUBLIC[page]();
+    if (page.startsWith("lab-") && !config.securityLab) {
+      window.location.replace("dashboard.html");
+      return;
+    }
     if (PRIVATE[page]) {
       const user = await auth.requireAuth();
-      renderShell(page);
+      renderShell(page, { lab: config.securityLab });
       auth.bindLogout();
       await PRIVATE[page](user);
       document.body.classList.add("is-loaded");

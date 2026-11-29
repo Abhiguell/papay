@@ -9,7 +9,8 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { startMockSupabase, ANON_KEY } from "./mock-supabase.mjs";
@@ -23,6 +24,9 @@ const SHOTS = path.join(APP, "tests/screenshots");
 const API_PORT = 54331;
 const WEB_PORT = 8091;
 const DB = "papay_e2e";
+const LAB_PORT = 5801;
+const LAB_CODE = "E2ELABCD";
+const LAB_PYTHON = process.env.LAB_PYTHON || "python3";
 const BASE = `http://localhost:${WEB_PORT}`;
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -47,7 +51,7 @@ const web = http.createServer((req, res) => {
   const url = new URL(req.url, BASE);
   if (url.pathname === "/js/env.js") {
     res.writeHead(200, { "Content-Type": "text/javascript" });
-    return res.end(`export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", USE_EDGE_FUNCTIONS: false };`);
+    return res.end(`export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", USE_EDGE_FUNCTIONS: false, ENABLE_SECURITY_LAB: true, LAB_API_URL: "http://127.0.0.1:${LAB_PORT}" };`);
   }
   let file;
   if (url.pathname.startsWith("/__fonts/")) file = nm("@fontsource/plus-jakarta-sans/files/" + path.basename(url.pathname));
@@ -60,6 +64,21 @@ const web = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => web.listen(WEB_PORT, r));
+
+// Real Security Lab service (Flask) on loopback, with a throwaway data folder.
+const labDir = fs.mkdtempSync(path.join(os.tmpdir(), "papay-lab-e2e-"));
+const labProc = spawn(LAB_PYTHON, ["run_lab.py"], {
+  cwd: path.join(APP, "lab-service"),
+  env: { ...process.env, LAB_PORT: String(LAB_PORT), LAB_PAIRING_CODE: LAB_CODE, LAB_BASE_DIR: labDir, LAB_ALLOWED_ORIGINS: BASE },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let labLog = "";
+labProc.stdout.on("data", (d) => (labLog += d));
+labProc.stderr.on("data", (d) => (labLog += d));
+for (let i = 0; i < 50; i++) {
+  try { if ((await fetch(`http://127.0.0.1:${LAB_PORT}/api/v1/health`)).ok) break; } catch { /* starting */ }
+  await new Promise((r) => setTimeout(r, 200));
+}
 
 // --------------------------------------------------------------- browser
 const browser = await chromium.launch();
@@ -89,14 +108,16 @@ async function newPage(viewport = { width: 390, height: 844 }) {
 }
 
 let page;
+let lab;
 async function step(name, fn) {
   try {
     await fn();
     results.push(`PASS  ${name}`);
   } catch (err) {
     failures++;
-    await page?.screenshot({ path: path.join(SHOTS, `FAIL-${name.replace(/[^a-z0-9]+/gi, "-").slice(0, 40)}.png`) }).catch(() => {});
-    results.push(`FAIL  ${name}\n      ${String(err.message).split("\n")[0]}`);
+    const target = name.startsWith("lab:") && typeof lab !== "undefined" && lab ? lab : page;
+    await target?.screenshot({ path: path.join(SHOTS, `FAIL-${name.replace(/[^a-z0-9]+/gi, "-").slice(0, 40)}.png`) }).catch(() => {});
+    results.push(`FAIL  ${name}\n      ${String(err.message).split("\n")[0]}\n      at ${(String(err.stack || "").split("\n").find((l) => l.includes("run-e2e.mjs")) || "").trim()}`);
   }
 }
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
@@ -477,6 +498,226 @@ await step("no horizontal overflow on any page at 360px", async () => {
   await m.context().close();
 });
 
+
+// =============================================================== Security Lab
+let walletBefore;
+async function labPage(name, viewport) {
+  const p = viewport ? await newPage(viewport) : lab;
+  await p.goto(`${BASE}/pages/lab-${name}.html`);
+  return p;
+}
+async function selectByText(p, sel, needle) {
+  const value = await p.$eval(sel, (el, n) => [...el.options].find((o) => o.textContent.includes(n))?.value, needle);
+  if (!value) throw new Error(`no option containing ${needle}`);
+  await p.selectOption(sel, value);
+}
+const waitToast = (p, re) => p.waitForFunction((src) => [...document.querySelectorAll(".toast")].some((t) => new RegExp(src).test(t.textContent)), re.source);
+
+await step("lab: wallet snapshot before any lab activity", async () => {
+  const { rows } = await pool.query(`select w.balance, (select count(*) from public.transactions t where t.wallet_id = w.id)::int as n
+    from public.wallets w join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'`);
+  walletBefore = rows[0];
+  expect(walletBefore, "faris wallet exists");
+});
+
+await step("lab: sidebar group + settings entry appear when enabled", async () => {
+  lab = await newPage({ width: 1366, height: 900 });
+  await login(lab, "faris@papay.test", "BaruSekali456");
+  await lab.waitForSelector(".side-label--lab");
+  expect((await lab.locator(".sidebar .side-link").allInnerTexts()).includes("File Monitoring"), "lab links in sidebar");
+  await lab.goto(`${BASE}/pages/settings.html`);
+  await lab.waitForSelector("#open-lab:not([hidden])");
+});
+
+await step("lab: pairing rejects a wrong code, then connects", async () => {
+  await labPage("overview");
+  await lab.waitForSelector("#pair-form");
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "30-lab-pairing-desktop");
+  await lab.fill("#pair-code", "WRONGONE");
+  await lab.click("#pair-form button[type=submit]");
+  await waitToast(lab, /incorrect/);
+  await lab.fill("#pair-code", LAB_CODE.toLowerCase());
+  await lab.click("#pair-form button[type=submit]");
+  await lab.waitForSelector(".conn.is-online");
+  await lab.waitForSelector("#new-session");
+});
+
+await step("lab: create a session and run the full lifecycle with a backup", async () => {
+  await lab.click("#new-session");
+  await lab.fill("#ns-name", "Finance team exercise");
+  await lab.fill("#ns-count", "999");
+  await lab.click(".sheet button[type=submit]");
+  await lab.waitForSelector(".sheet .field.has-error");
+  await lab.fill("#ns-count", "12");
+  await lab.fill("#ns-seed", "7");
+  await lab.click(".sheet button[type=submit]");
+  await lab.waitForSelector(".session-card [data-step=generate]");
+  await lab.click(".session-card [data-step=generate]");
+  await lab.waitForSelector(".session-card [data-step=backup]");
+  await lab.click(".session-card [data-step=backup]");
+  await lab.waitForSelector(".session-card [data-step=backup]", { state: "detached" });
+  await lab.waitForSelector(".session-card [data-step=discover]");
+  await lab.click(".session-card [data-run-all]");
+  await lab.click("[data-yes]");
+  await lab.waitForFunction(() => document.querySelector(".session-card .status")?.textContent.includes("Recovered"), null, { timeout: 15000 });
+  await lab.waitForFunction(() => document.querySelectorAll(".tile-value")[4]?.textContent === "100%");
+  await lab.waitForSelector("#chart-sessions svg path.bar");
+  await lab.waitForSelector("#chart-severity svg path.bar");
+});
+
+await step("lab: second session without backup, stopped at the incident", async () => {
+  await lab.click("#new-session");
+  await lab.fill("#ns-name", "No backup drill");
+  await lab.fill("#ns-count", "6");
+  await lab.click(".sheet button[type=submit]");
+  await lab.waitForSelector(".session-card:first-child [data-step=generate]");
+  for (const st of ["generate", "discover", "analyze", "impact", "detect", "notify"]) {
+    await lab.click(`.session-card:first-child [data-step=${st}]`);
+    const next = { generate: "discover", discover: "analyze", analyze: "impact", impact: "detect", detect: "notify", notify: "recover" }[st];
+    await lab.waitForSelector(`.session-card:first-child [data-step=${next}]`);
+  }
+  await lab.evaluate(() => document.fonts.ready);
+  await lab.evaluate(() => window.scrollTo(0, 0));
+  await lab.waitForTimeout(300);
+  await shot(lab, "31-lab-overview-desktop");
+  await lab.locator("#chart-sessions svg rect[fill=transparent]").first().hover();
+  await lab.waitForSelector("#chart-sessions .chart-tip:not([hidden])");
+  await lab.click("#chart-sessions .chart-toggle");
+  await lab.waitForSelector("#chart-sessions .table-wrap:not([hidden]) td");
+});
+
+await step("lab: incidents page shows lifecycle, incident, alert, simulated notice, timeline", async () => {
+  await labPage("incidents");
+  await lab.waitForSelector(".notice-sim");
+  const notice = await text(lab, ".notice-sim");
+  expect(/Training simulation/i.test(notice) && notice.includes("SIMULATION ONLY") && notice.includes("LAB (fictional)"), "notice labelled as simulation");
+  expect((await text(lab, ".lab-grid")).includes("Simulated ransomware incident"), "incident listed");
+  expect(await lab.locator(".timeline .feed-item").count() > 10, "timeline populated");
+  await lab.selectOption("#stage", "detect");
+  await lab.waitForFunction(() => [...document.querySelectorAll(".timeline .feed-meta")].every((m) => m.textContent.includes("detect")));
+  await lab.selectOption("#stage", "all");
+  await lab.waitForSelector(".notice-sim");
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "32-lab-incidents-desktop");
+});
+
+await step("lab: file monitoring shows mismatches, scan and document preview", async () => {
+  await labPage("monitoring");
+  await lab.waitForSelector("tr[data-doc]");
+  expect(await lab.locator("tr[data-doc]").count() === 6, "6 docs in no-backup session");
+  expect((await text(lab, "tbody")).includes("Locked (simulated)"), "locked status shown");
+  await lab.click("#scan");
+  await waitToast(lab, /6 mismatched/);
+  await lab.waitForSelector("tr[data-doc]");
+  await lab.click("tr[data-doc] >> nth=0");
+  await lab.waitForSelector(".doc-preview");
+  expect((await text(lab, ".doc-preview")).includes("SIMULATED LOCK - PAPAY SECURITY LAB"), "marker visible in preview");
+  expect((await text(lab, ".doc-preview")).includes("No encryption was performed"), "marker explains no encryption");
+  await shot(lab, "33-lab-monitoring-preview");
+  await lab.keyboard.press("Escape");
+});
+
+await step("lab: recovery without a backup fails and is reported", async () => {
+  await labPage("recovery");
+  await lab.waitForSelector("#lab-session");
+  await lab.waitForSelector("[data-step=recover]:not([disabled])");
+  expect((await text(lab, "#view")).includes("No backup exists"), "warning about missing backup");
+  await lab.click("[data-step=recover]");
+  await lab.waitForFunction(() => document.querySelectorAll("#view tbody tr").length === 6);
+  expect((await text(lab, "#view tbody")).includes("No backup"), "no_backup results");
+  await selectByText(lab, "#lab-session", "Finance team exercise");
+  await lab.waitForFunction(() => document.querySelectorAll("#view tbody tr").length >= 12);
+  expect(await lab.locator("#view tbody .status--good").count() >= 12, "restored rows marked good");
+  await lab.click("[data-verify]");
+  await waitToast(lab, /Backup verified/);
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "34-lab-recovery-desktop");
+});
+
+await step("lab: mock payment pending -> confirmed / failed, validation", async () => {
+  await labPage("payment");
+  await lab.waitForSelector("#pay-form");
+  await lab.fill("#pay-amount", "0");
+  await lab.click("#pay-form button[type=submit]");
+  await lab.waitForSelector("#pay-form .field.has-error");
+  await lab.fill("#pay-amount", "1500");
+  await selectByText(lab, "#pay-session", "No backup drill");
+  await lab.click("#pay-form button[type=submit]");
+  await lab.waitForSelector("[data-action=confirm]");
+  await lab.click("[data-action=confirm]");
+  await lab.waitForFunction(() => document.querySelector("#history tbody")?.textContent.includes("Confirmed"));
+  await lab.fill("#pay-amount", "250");
+  await lab.click("#pay-form button[type=submit]");
+  await lab.waitForSelector("[data-action=fail]");
+  await lab.click("[data-action=fail]");
+  await lab.waitForFunction(() => document.querySelector("#history tbody")?.textContent.includes("Failed"));
+  expect(/^PLAB-\d{6}-[A-F0-9]{6}$/.test(await text(lab, "#history tbody td.mono")), "reference format");
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "35-lab-payment-desktop");
+});
+
+await step("lab: reports page and JSON/CSV exports", async () => {
+  await labPage("reports");
+  await lab.waitForSelector("#lab-session");
+  await selectByText(lab, "#lab-session", "Finance team exercise");
+  await lab.waitForFunction(() => document.querySelector("#view h2")?.textContent === "Finance team exercise");
+  await lab.waitForSelector("#det-chart svg");
+  let [dl] = await Promise.all([lab.waitForEvent("download"), lab.click("#view [data-name$='-documents.csv']")]);
+  const csv = fs.readFileSync(await dl.path(), "utf8").trim().split("\n");
+  expect(csv.length === 13 && csv[0].startsWith("filename,doc_type"), `documents csv rows ${csv.length}`);
+  expect(csv.slice(1).every((l) => l.endsWith(",restored")), "all restored");
+  [dl] = await Promise.all([lab.waitForEvent("download"), lab.click("#view [data-name$='.json']")]);
+  const rep = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
+  expect(rep.recovery.success_rate === 1 && rep.disclaimer.includes("synthetic"), "json report");
+  [dl] = await Promise.all([lab.waitForEvent("download"), lab.click("[data-name='papay-lab-summary.csv']")]);
+  expect(fs.readFileSync(await dl.path(), "utf8").split("\n")[0].startsWith("session_id"), "summary csv");
+  await lab.evaluate(() => document.fonts.ready);
+  await shot(lab, "36-lab-reports-desktop");
+});
+
+await step("lab: mobile layout with tabs, no overflow on any lab page", async () => {
+  const m = await newPage({ width: 360, height: 780 });
+  await login(m, "faris@papay.test", "BaruSekali456");
+  await m.goto(`${BASE}/pages/lab-overview.html`);
+  await m.waitForSelector("#pair-form");
+  await m.fill("#pair-code", LAB_CODE);
+  await m.click("#pair-form button[type=submit]");
+  await m.waitForSelector(".session-card");
+  expect(await m.locator(".lab-tabs").isVisible(), "tabs visible on mobile");
+  await m.evaluate(() => document.fonts.ready);
+  await shot(m, "37-lab-overview-mobile");
+  for (const p of ["overview", "monitoring", "incidents", "payment", "recovery", "reports"]) {
+    await m.goto(`${BASE}/pages/lab-${p}.html`);
+    await m.waitForLoadState("networkidle");
+    await m.waitForTimeout(150);
+    const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow <= 0, `lab-${p} overflows by ${overflow}px`);
+  }
+  await m.goto(`${BASE}/pages/lab-incidents.html`);
+  await m.waitForSelector(".notice-sim");
+  await shot(m, "38-lab-incidents-mobile");
+  await m.context().close();
+});
+
+await step("lab: disabled flag hides the lab and redirects lab URLs", async () => {
+  const d = await newPage({ width: 1366, height: 860 });
+  await d.context().route("**/js/env.js", (r) => r.fulfill({ contentType: "text/javascript",
+    body: `export default { SUPABASE_URL: "http://localhost:${API_PORT}", SUPABASE_ANON_KEY: "${ANON_KEY}", USE_EDGE_FUNCTIONS: false };` }));
+  await login(d, "faris@papay.test", "BaruSekali456");
+  expect(!(await d.locator(".side-label--lab").count()), "no lab group");
+  await d.goto(`${BASE}/pages/lab-overview.html`);
+  await d.waitForURL("**/dashboard.html");
+  await d.context().close();
+});
+
+await step("lab: wallet and ledger untouched by all lab activity", async () => {
+  const { rows } = await pool.query(`select w.balance, (select count(*) from public.transactions t where t.wallet_id = w.id)::int as n
+    from public.wallets w join public.profiles p on p.id = w.user_id where p.email = 'faris@papay.test'`);
+  expect(rows[0].balance === walletBefore.balance && rows[0].n === walletBefore.n, "wallet changed!");
+  await lab.context().close();
+});
+
 await step("database ledger matches wallet balances", async () => {
   const { rows } = await pool.query(`
     select count(*)::int as bad from public.wallets w
@@ -492,10 +733,13 @@ await step("no console or page errors", async () => {
 
 // --------------------------------------------------------------- report
 await browser.close();
+labProc.kill();
+fs.rmSync(labDir, { recursive: true, force: true });
 api.close();
 web.close();
 await pool.end();
 console.log(results.join("\n"));
 console.log(`\n${results.length - failures}/${results.length} passed. Screenshots: tests/screenshots/`);
 if (consoleErrors.length) console.log("console:", consoleErrors.slice(0, 10));
+if (failures && labLog) console.log("lab service log (tail):\n" + labLog.split("\n").slice(-15).join("\n"));
 process.exit(failures ? 1 : 0);

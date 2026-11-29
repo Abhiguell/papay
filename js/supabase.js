@@ -15,7 +15,21 @@ export const isConfigured = Boolean(
 
 export const config = {
   useEdgeFunctions: Boolean(env?.USE_EDGE_FUNCTIONS),
+  // Papay Security Lab (local, educational). Off unless explicitly enabled.
+  securityLab: Boolean(env?.ENABLE_SECURITY_LAB),
+  labApiUrl: safeLabUrl(env?.LAB_API_URL),
 };
+
+/** The lab service may only live on the loopback interface. */
+function safeLabUrl(value) {
+  try {
+    const url = new URL(value || "http://127.0.0.1:5800");
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    return local && url.protocol === "http:" ? url.origin : "http://127.0.0.1:5800";
+  } catch {
+    return "http://127.0.0.1:5800";
+  }
+}
 
 export const supabase = isConfigured
   ? createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {

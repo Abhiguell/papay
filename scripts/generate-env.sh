@@ -5,6 +5,12 @@ cd "$(dirname "$0")/.."
 [ -f .env ] || { echo "Missing .env - copy .env.example to .env first."; exit 1; }
 get() { grep -E "^$1=" .env | tail -1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//' ; }
 URL="$(get SUPABASE_URL)"; KEY="$(get SUPABASE_ANON_KEY)"; EDGE="$(get USE_EDGE_FUNCTIONS || true)"
+LAB="$(get ENABLE_SECURITY_LAB || true)"; LAB_URL="$(get LAB_API_URL || true)"
+# The lab service must stay on loopback; anything else falls back to the default.
+if ! printf '%s' "${LAB_URL:-}" | grep -qE '^http://(127\.0\.0\.1|localhost)(:[0-9]{2,5})?$'; then
+  [ -n "${LAB_URL:-}" ] && echo "LAB_API_URL must be a loopback http URL; using http://127.0.0.1:5800"
+  LAB_URL="http://127.0.0.1:5800"
+fi
 [ -n "$URL" ] && [ -n "$KEY" ] || { echo "SUPABASE_URL and SUPABASE_ANON_KEY are required in .env"; exit 1; }
 if printf '%s' "$KEY" | grep -qiE 'service_role|sb_secret_'; then
   echo "Refusing: that looks like a service_role/secret key. Use the anon/publishable key."; exit 1
@@ -20,6 +26,8 @@ export default {
   SUPABASE_URL: "$URL",
   SUPABASE_ANON_KEY: "$KEY",
   USE_EDGE_FUNCTIONS: $( [ "${EDGE:-false}" = "true" ] && echo true || echo false ),
+  ENABLE_SECURITY_LAB: $( [ "${LAB:-false}" = "true" ] && echo true || echo false ),
+  LAB_API_URL: "${LAB_URL:-http://127.0.0.1:5800}",
 };
 JS
 echo "Wrote js/env.js"

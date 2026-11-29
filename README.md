@@ -6,6 +6,11 @@ Papay is a full-stack digital wallet web app: email authentication, a wallet wit
 top up / withdraw, transfers between Papay users, QRIS payments with a camera
 scanner, transaction history with filters, notifications, profile and settings.
 
+It also includes the optional **Papay Security Lab**, a harmless, local, educational
+ransomware-behaviour simulation on synthetic data (Python/Flask service + six lab
+pages in the same sidebar). It is off by default and fully isolated from the wallet:
+see **[docs/SECURITY_LAB.md](docs/SECURITY_LAB.md)**.
+
 > **Simulation only.** Papay never moves real money. Top ups, withdrawals, transfers
 > and QRIS payments are simulated, but they are processed with the same care as a
 > real ledger (atomic, idempotent, never negative).
@@ -38,8 +43,9 @@ papay/
 │   ├── success.html            Transaction success receipt
 │   ├── profile.html            Profile editing
 │   ├── settings.html           Security, notifications, payment methods, FAQ, about, logout
-│   └── notifications.html      Notification inbox
-├── css/   style.css (tokens + shell)  components.css  auth.css  dashboard.css
+│   ├── notifications.html      Notification inbox
+│   └── lab-*.html              Security Lab (6 pages, only when ENABLE_SECURITY_LAB=true)
+├── css/   style.css (tokens + shell)  components.css  auth.css  dashboard.css  lab.css
 ├── js/
 │   ├── supabase.js             Supabase client (anon key only) + error messages
 │   ├── auth.js                 Login, register, reset, guards, logout
@@ -48,6 +54,7 @@ papay/
 │   ├── transactions.js         History, detail sheet, success page
 │   ├── payments.js             QRIS, top up, transfer, payment methods
 │   ├── ui.js  icons.js         Formatting, sheets, toasts, app shell, Lucide icons
+│   ├── lab/                    Security Lab pages (talk only to the local lab service)
 │   └── env.example.js          Template for js/env.js (generated, git-ignored)
 ├── assets/                     Logo, favicon, illustrations (SVG)
 ├── supabase/
@@ -55,6 +62,8 @@ papay/
 │   ├── functions/wallet-operations/index.ts   Optional Edge Function gateway
 │   ├── demo_seed.sql           Gives demo accounts a starting balance
 │   └── config.toml
+├── lab-service/                Security Lab: Flask simulation service + pytest suite
+├── docs/SECURITY_LAB.md        Lab architecture, safety model, setup, walkthrough
 ├── scripts/
 │   ├── generate-env.sh         .env  ->  js/env.js
 │   └── build-pages.py          Regenerates pages/*.html from one template (optional)
@@ -120,6 +129,8 @@ Edit `.env`:
 SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 SUPABASE_ANON_KEY=your-anon-or-publishable-key
 USE_EDGE_FUNCTIONS=false
+ENABLE_SECURITY_LAB=false
+LAB_API_URL=http://127.0.0.1:5800
 ```
 
 Generate the browser config (`js/env.js`, git-ignored):
