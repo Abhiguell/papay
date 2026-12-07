@@ -507,6 +507,11 @@ pages["pages/admin.html"] = app_page("admin", "Admin Dashboard", """      <heade
           </div>
         </div>
       </section>
+      <section class="card card-pad admin-section" aria-labelledby="admin-attempts-title">
+        <div class="section-head"><h2 id="admin-attempts-title">Percobaan mencurigakan</h2><span class="muted" id="admin-attempts-count"></span></div>
+        <p class="muted admin-note">Akses terlarang yang ditolak sistem: siapa (akun, jika login), dari mana (IP dan browser), kapan, dan berapa kali. IP bisa disamarkan (VPN/Tor), jadi ini petunjuk, bukan bukti identitas. Hanya admin yang melihat, disimpan 90 hari.</p>
+        <div id="admin-attempts"></div>
+      </section>
       <section class="card card-pad admin-section" aria-labelledby="admin-audit-title">
         <div class="section-head"><h2 id="admin-audit-title">Log aktivitas keamanan</h2></div>
         <div id="admin-audit"></div>

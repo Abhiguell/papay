@@ -116,12 +116,14 @@ function selectList(url) {
   }).join(", ");
 }
 
-async function withRole(pool, claims, fn) {
+async function withRole(pool, claims, meta, fn) {
   const client = await pool.connect();
   try {
     await client.query("begin");
     await client.query(claims.sub ? "set local role authenticated" : "set local role anon");
     await client.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
+    // Like Supabase: request headers (client IP, user agent) are visible to SQL.
+    await client.query("select set_config('request.headers', $1, true)", [JSON.stringify(meta || {})]);
     const result = await fn(client);
     await client.query("commit");
     return result;
@@ -212,7 +214,12 @@ export function startMockSupabase({ port, database, host, gatewaySecret = "" }) 
       // ------------------------------------------------------------- lab gateway
       if (url.pathname === "/functions/v1/security-lab-gateway") {
         const result = await handleGatewayRequest(
-          { method: req.method, header: (n) => req.headers[n.toLowerCase()] ?? null, bodyText: raw },
+          {
+            method: req.method,
+            // Supabase's edge proxy adds the caller's IP as x-forwarded-for.
+            header: (n) => (n.toLowerCase() === "x-forwarded-for" ? req.socket.remoteAddress : req.headers[n.toLowerCase()]) ?? null,
+            bodyText: raw,
+          },
           {
             secret: gatewaySecret,
             now: () => Date.now(),
@@ -246,6 +253,7 @@ export function startMockSupabase({ port, database, host, gatewaySecret = "" }) 
 
       // ------------------------------------------------------------- rpc
       const claims = claimsFrom(req);
+      const meta = { "x-forwarded-for": req.socket.remoteAddress || "", "user-agent": req.headers["user-agent"] || "" };
       const rpc = /^\/rest\/v1\/rpc\/([a-z_]+)$/.exec(url.pathname);
       if (rpc) {
         const fn = rpc[1];
@@ -253,7 +261,7 @@ export function startMockSupabase({ port, database, host, gatewaySecret = "" }) 
         const keys = Object.keys(args);
         keys.forEach((k) => { if (!IDENT.test(k)) throw Object.assign(new Error("bad arg"), { status: 400 }); });
         const sql = `select * from public."${fn}"(${keys.map((k, i) => `"${k}" => $${i + 1}`).join(", ")})`;
-        const result = await withRole(pool, claims, (c) => c.query(sql, keys.map((k) => args[k])));
+        const result = await withRole(pool, claims, meta, (c) => c.query(sql, keys.map((k) => args[k])));
         const scalar = result.fields.length === 1 && result.fields[0].name === fn;
         return send(res, 200, scalar ? result.rows[0]?.[fn] ?? null : result.rows);
       }
@@ -282,7 +290,7 @@ export function startMockSupabase({ port, database, host, gatewaySecret = "" }) 
         const offset = url.searchParams.get("offset");
         if (limit) sql += ` limit ${Number(limit)}`;
         if (offset) sql += ` offset ${Number(offset)}`;
-        const { rows, total } = await withRole(pool, claims, async (c) => {
+        const { rows, total } = await withRole(pool, claims, meta, async (c) => {
           const r = await c.query(sql, params);
           let t = null;
           if (prefer.includes("count=exact")) t = Number((await c.query(`select count(*) from ${table}${where}`, params)).rows[0].count);
@@ -303,7 +311,7 @@ export function startMockSupabase({ port, database, host, gatewaySecret = "" }) 
         const cols = Object.keys(items[0]);
         cols.forEach((c) => { if (!IDENT.test(c)) throw new Error("bad col"); });
         const values = items.map((it) => `(${cols.map((c) => { params.push(it[c]); return `$${params.length}`; }).join(", ")})`).join(", ");
-        const rows = await withRole(pool, claims, async (c) => (await c.query(`insert into ${table} (${cols.map((c2) => `"${c2}"`).join(", ")}) values ${values} returning *`, params)).rows);
+        const rows = await withRole(pool, claims, meta, async (c) => (await c.query(`insert into ${table} (${cols.map((c2) => `"${c2}"`).join(", ")}) values ${values} returning *`, params)).rows);
         return returnRep ? send(res, 201, wantsObject ? rows[0] : rows) : send(res, 201);
       }
 
@@ -312,14 +320,14 @@ export function startMockSupabase({ port, database, host, gatewaySecret = "" }) 
         // Filter params come first ($1..$n), SET values after them.
         const setSql = Object.keys(body).map((c, i) => `"${c}" = $${params.length + i + 1}`).join(", ");
         const all = [...params, ...Object.values(body)];
-        const rows = await withRole(pool, claims, async (c) => (await c.query(`update ${table} set ${setSql}${where} returning *`, all)).rows);
+        const rows = await withRole(pool, claims, meta, async (c) => (await c.query(`update ${table} set ${setSql}${where} returning *`, all)).rows);
         if (!returnRep) return send(res, 204);
         if (wantsObject) return rows.length === 1 ? send(res, 200, rows[0]) : send(res, 406, { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned" });
         return send(res, 200, rows);
       }
 
       if (req.method === "DELETE") {
-        const rows = await withRole(pool, claims, async (c) => (await c.query(`delete from ${table}${where} returning *`, params)).rows);
+        const rows = await withRole(pool, claims, meta, async (c) => (await c.query(`delete from ${table}${where} returning *`, params)).rows);
         return returnRep ? send(res, 200, rows) : send(res, 204);
       }
       return send(res, 405, { message: "method not allowed" });

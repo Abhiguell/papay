@@ -12,12 +12,67 @@ const AUDIT_LABELS = {
   "simulation.consent_granted": "Pengguna menyetujui simulasi",
   "simulation.consent_revoked": "Pengguna mencabut persetujuan simulasi",
   "admin.users_listed": "Admin membuka daftar pengguna",
+  "lab.target_checked": "Security Lab memeriksa kelayakan target",
+  "lab.event_delivered": "Event simulasi dikirim ke pengguna",
+  "lab.event_rejected": "Event simulasi ditolak (target tidak memenuhi syarat)",
+  "lab.event_conflict": "Event simulasi ditolak (ID insiden milik pengguna lain)",
 };
 
 async function rpc(name, args) {
   const { data, error } = await supabase.rpc(name, args);
   if (error) throw error;
+  // Denials are returned (and logged) by the server as {error: {...}}.
+  if (data && !Array.isArray(data) && typeof data === "object" && data.error) throw new Error(data.error.message);
   return data;
+}
+
+// Suspicious / denied attempts recorded by the database and the gateway.
+const ATTEMPT_LABELS = {
+  "admin.function_denied": "Akun non-admin memanggil fungsi admin",
+  "event.other_user_access": "Membuka event keamanan milik orang lain",
+  "event.other_user_acknowledge": "Mengonfirmasi event milik orang lain",
+  "ransom.other_user_payment": "Mencoba membayar insiden milik orang lain",
+  "gateway.unsigned_request": "Permintaan tanpa tanda tangan ke gateway",
+  "gateway.forged_signature": "Tanda tangan gateway dipalsukan",
+  "gateway.stale_request": "Permintaan gateway kedaluwarsa",
+  "gateway.replayed_request": "Permintaan gateway diputar ulang (replay)",
+  "lab.signin_not_admin": "Akun non-admin mencoba masuk Security Lab",
+  "lab.signin_invalid_session": "Masuk Security Lab dengan sesi tidak sah",
+};
+const SOURCE_LABELS = { papay: "Papay", gateway: "Gateway", lab: "Security Lab" };
+
+function shortAgent(ua) {
+  if (!ua) return "–";
+  const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox"
+    : /Safari\//.test(ua) ? "Safari" : /python/i.test(ua) ? "Python" : /curl/i.test(ua) ? "curl" : "Lainnya";
+  const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS"
+    : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} · ${os}` : browser;
+}
+
+async function loadAttempts() {
+  const box = $("#admin-attempts");
+  try {
+    const rows = await rpc("admin_security_attempts", { p_limit: 50 });
+    const total = rows.reduce((n, r) => n + Number(r.attempts || 1), 0);
+    $("#admin-attempts-count").textContent = rows.length ? `${fmtNum(total)} percobaan` : "";
+    box.innerHTML = rows.length
+      ? `<div class="admin-table-wrap"><table class="admin-table admin-attempts">
+          <thead><tr><th scope="col">Terakhir</th><th scope="col">Percobaan</th><th scope="col">Akun</th><th scope="col">IP</th><th scope="col">Browser</th><th scope="col">Jumlah</th></tr></thead>
+          <tbody>${rows.map((a) => `<tr data-attempt="${escapeHtml(a.action)}">
+            <td data-label="Terakhir">${escapeHtml(formatDateTime(a.last_seen_at))}</td>
+            <td data-label="Percobaan"><div class="admin-user"><strong>${escapeHtml(ATTEMPT_LABELS[a.action] || a.action)}</strong><small class="muted">${escapeHtml(SOURCE_LABELS[a.source] || a.source)}</small></div></td>
+            <td data-label="Akun">${a.user_id
+              ? `<div class="admin-user"><strong>${escapeHtml(a.email || "–")}</strong><small class="muted mono" title="${escapeHtml(a.user_id)}">${escapeHtml(shortId(a.user_id))}</small></div>`
+              : '<span class="muted">Tidak login</span>'}</td>
+            <td data-label="IP" class="mono">${escapeHtml(a.ip || "–")}</td>
+            <td data-label="Browser" title="${escapeHtml(a.user_agent || "")}">${escapeHtml(shortAgent(a.user_agent))}</td>
+            <td data-label="Jumlah">${badge(`${fmtNum(a.attempts)}×`, Number(a.attempts) > 5 ? "failed" : "pending")}</td>
+          </tr>`).join("")}</tbody></table></div>`
+      : emptyState("shield-check", "Tidak ada percobaan mencurigakan", "Akses terlarang, tanda tangan palsu, dan login Lab oleh non-admin akan tercatat di sini.");
+  } catch (err) {
+    box.innerHTML = emptyState("circle-alert", "Gagal memuat log", friendlyError(err));
+  }
 }
 
 const fmtNum = (v) => (v === null || v === undefined ? "–" : numberFmt.format(Number(v)));
@@ -180,8 +235,8 @@ async function loadAudit() {
 
 export async function initAdmin() {
   bindUsers();
-  $("#admin-refresh").addEventListener("click", () => Promise.all([loadOverview(), loadUsers(), loadAudit()]));
-  await Promise.all([loadOverview(), loadUsers()]);
+  $("#admin-refresh").addEventListener("click", () => Promise.all([loadOverview(), loadUsers(), loadAudit(), loadAttempts()]));
+  await Promise.all([loadOverview(), loadUsers(), loadAttempts()]);
   await loadAudit(); // after listing users so the listing itself shows up
   hydrateIcons();
 }

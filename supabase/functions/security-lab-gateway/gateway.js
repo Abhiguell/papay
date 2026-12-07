@@ -34,6 +34,21 @@ function timingSafeEqualHex(a, b) {
 }
 
 const fail = (status, code, message) => ({ status, body: { error: { code, message } } });
+
+// Record a suspicious request in Papay's attempt log (best effort: never
+// changes the response). Repeats from the same IP within an hour are counted,
+// not stored again, so forged-request floods cannot fill the table.
+async function note(deps, req, action, user = null, details = {}) {
+  try {
+    await deps.rpc("lab_record_attempt", {
+      p_action: action,
+      p_ip: (req.header("cf-connecting-ip") || (req.header("x-forwarded-for") || "").split(",")[0] || "").trim().slice(0, 64) || null,
+      p_user_agent: (req.header("user-agent") || "").slice(0, 200) || null,
+      p_user: user,
+      p_details: details,
+    });
+  } catch { /* logging must never break the gateway */ }
+}
 const ok = (data) => ({ status: 200, body: { data } });
 
 function int(value, fallback, low, high) {
@@ -61,9 +76,15 @@ const ACTIONS = {
     const token = params.access_token;
     if (typeof token !== "string" || token.length < 20 || token.length > 4096) throw new TypeError("access_token required");
     const user = await deps.getUser(token);
-    if (!user?.id) return fail(401, "invalid_session", "Papay session is not valid.");
+    if (!user?.id) {
+      await note(deps, deps._req, "lab.signin_invalid_session");
+      return fail(401, "invalid_session", "Papay session is not valid.");
+    }
     const admin = await call(deps, "lab_get_admin", { p_user: user.id });
-    if (!admin?.is_admin) return fail(403, "not_admin", "Only active Papay admins can use the Security Lab.");
+    if (!admin?.is_admin) {
+      await note(deps, deps._req, "lab.signin_not_admin", user.id);
+      return fail(403, "not_admin", "Only active Papay admins can use the Security Lab.");
+    }
     return ok(admin);
   },
 
@@ -170,15 +191,21 @@ export async function handleGatewayRequest(req, deps) {
     const nonce = req.header("x-lab-nonce") || "";
     const signature = (req.header("x-lab-signature") || "").toLowerCase();
     if (!/^\d{9,11}$/.test(ts) || !NONCE_RE.test(nonce) || !SIG_RE.test(signature)) {
+      await note(deps, req, "gateway.unsigned_request");
       return fail(401, "bad_signature", "Missing or malformed signature headers.");
     }
     if (Math.abs(deps.now() / 1000 - Number(ts)) > MAX_SKEW_SECONDS) {
+      await note(deps, req, "gateway.stale_request");
       return fail(401, "stale_request", "Request timestamp is outside the allowed window.");
     }
     const expected = await hmacHex(deps.secret, `${ts}.${nonce}.${req.bodyText}`);
-    if (!timingSafeEqualHex(expected, signature)) return fail(401, "bad_signature", "Signature does not match.");
+    if (!timingSafeEqualHex(expected, signature)) {
+      await note(deps, req, "gateway.forged_signature");
+      return fail(401, "bad_signature", "Signature does not match.");
+    }
     // Only after the signature is valid, so unauthenticated callers cannot fill the nonce table.
     if (!(await call(deps, "lab_gateway_claim_nonce", { p_nonce: nonce }))) {
+      await note(deps, req, "gateway.replayed_request");
       return fail(409, "replayed_request", "This request was already processed.");
     }
 
@@ -190,7 +217,7 @@ export async function handleGatewayRequest(req, deps) {
     if (!handler) return fail(400, "unknown_action", "Unknown action.");
     const params = payload.params ?? {};
     if (typeof params !== "object" || Array.isArray(params)) return fail(400, "invalid_params", "params must be an object.");
-    return await handler(params, deps);
+    return await handler(params, { ...deps, _req: req });
   } catch (err) {
     if (err instanceof TypeError) return fail(400, "invalid_params", err.message);
     // Never leak database details to the caller.

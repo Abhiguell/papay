@@ -145,6 +145,15 @@ Admin starts simulation -> Lab re-checks target -> status 'running' + outbox row
   acknowledged events never return; events that arrived while the user was away are shown
   after the next login, oldest first, one at a time. Closing with X or Escape keeps the
   event unacknowledged in the Security Center.
+* **Lock mode** (ransomware only): while the incident is active (running, detected or
+  contained), unpaid and not yet answered, the pop-up locks Papay like a real ransom
+  screen. There is no close button, Escape and clicks outside do nothing, and the lock
+  returns on every Papay page and after a refresh. The only choices are **Pay Ransom**
+  (virtual balance) and **Jangan bayar** (acknowledge without paying, which is the right
+  real-world answer). It unlocks by itself, without a refresh, when the admin resolves or
+  stops the simulation. Logout and the SIMULASI label stay visible, and only the Papay
+  interface is locked: no wallet or transaction is frozen on the server. Other pages check
+  for an active lock when they open; new alerts still appear on the homepage.
 * **Ransom note** (ransomware only): the five synthetic documents marked
   "Terenkripsi (simulasi)" and **Pay Ransom**, with a confirmation step. Paying calls
   `pay_simulation_ransom`, updates the dashboard balance immediately, and shows the
@@ -156,6 +165,34 @@ Admin starts simulation -> Lab re-checks target -> status 'running' + outbox row
   states that this was a controlled simulation, not a real compromise.
 * **Dashboard indicators**: a shield button with a badge for unacknowledged alerts, and a
   "Keamanan Akun" card with the latest event.
+
+### Logging real attack attempts (migration `0008`)
+
+Real attempts to do something forbidden are recorded in `public.security_attempts` and
+shown to admins under **Admin Dashboard → Percobaan mencurigakan**:
+
+| What is attempted | Recorded as | Who is known |
+|---|---|---|
+| A signed-in user calls an `admin_*` function | `admin.function_denied` | User ID + email |
+| A user opens, acknowledges or pays another user's incident | `event.other_user_access`, `event.other_user_acknowledge`, `ransom.other_user_payment` | User ID + email |
+| A Papay account that is not an admin signs in to the Security Lab | `lab.signin_not_admin` | User ID + email |
+| Sign-in to the Lab with an invalid Papay session | `lab.signin_invalid_session` | – |
+| Unsigned, forged, expired or replayed gateway requests | `gateway.unsigned_request`, `gateway.forged_signature`, `gateway.stale_request`, `gateway.replayed_request` | – |
+
+Every entry also stores the IP address and browser from the request headers, the time,
+and a counter: repeats of the same thing from the same caller within the hour update one
+row, so a flood cannot fill the table.
+
+* **Why denials are now returned instead of raised:** an error rolls back everything the
+  request wrote, including the log entry. The affected functions log first and then
+  return `{"error": {"code": "forbidden", "message": ...}}`. The action is still refused.
+  A plain mistake (an incident ID that does not exist at all) is not logged as an attack.
+* **Limits:** an IP address can be hidden behind a VPN, Tor or a shared network, and a
+  Papay account can be stolen, so the log is a lead, not proof of identity. Linking an IP
+  to a person is only possible for the internet provider, at the request of the police.
+  The system only records and refuses; it never "hacks back".
+* **Privacy (UU PDP):** only request metadata that every web server sees is stored, only
+  admins can read it, and entries are deleted after 90 days.
 
 ## 5. Lab API
 
@@ -268,7 +305,7 @@ ransomware lab is no longer used; you can delete it yourself.
 | Lab API (47) | `cd lab-service && python -m pytest` | Sign-in (admin, user, bad token, rate limit, sign-out), Host/Origin, body limits, targeting rules (admin, no consent, suspended, unknown, arrays/bulk), consent re-check at start, lifecycle order and stop, ransomware items, reports + CSV injection, gateway client signing against a local server, static safety guard, event delivery (start, status sync, failure + retry without duplicates, backoff, rejected after consent revocation), payment read-back |
 | Gateway (14) | `node --test tests/gateway/gateway.test.mjs` | Signature, tampering, stale timestamp, replay, unknown actions, admin verification, one-UUID targets, event payload validation, no error leakage; shared HMAC vector with Python |
 | Database (+29, +54) | `tests/run-sql-tests.sh` (`40_lab_gateway_tests.sql`, `50_security_events_tests.sql`) | Browser roles cannot call `lab_*`, eligibility reasons, audit entries, suspension/revocation, nonce replay; event ingest idempotency and conflict, RLS owner-only, acknowledge, virtual payment (debit once, ledger, insufficient balance, finished incident, other user), unique payment per incident |
-| End-to-end (+18) | `cd tests/e2e && node run-e2e.mjs` | Real Flask API + real gateway.js + separate lab frontend: admin-only sign-in, eligible targets, UI-bypass attempts refused, full ransomware lifecycle, consent revoked in Papay blocks start, incidents/monitoring/CSV report, mobile layout, sign-out, delivery to Bob only (admin and Data API forgery refused), Bob pays a virtual ransom once and sees it in Riwayat, the Lab reads the payment back, the homepage pop-up (appears without refresh for the target only, shown once, offline queue, acknowledge persists, View Details, Pay Ransom updates the balance at once), the Security Center (own events only, acknowledge, mobile), and the only wallet changes are those virtual payments |
+| End-to-end (+19) | `cd tests/e2e && node run-e2e.mjs` | Real Flask API + real gateway.js + separate lab frontend: admin-only sign-in, eligible targets, UI-bypass attempts refused, full ransomware lifecycle, consent revoked in Papay blocks start, incidents/monitoring/CSV report, mobile layout, sign-out, delivery to Bob only (admin and Data API forgery refused), Bob pays a virtual ransom once and sees it in Riwayat, the Lab reads the payment back, the homepage pop-up (appears without refresh for the target only, shown once, offline queue, acknowledge persists, Pay Ransom updates the balance at once), the ransomware lock (cannot be dismissed, follows every page and refresh, "Jangan bayar" or paying unlocks, admin Stop unlocks automatically), the Security Center (own events only, acknowledge, mobile), and the only wallet changes are those virtual payments |
 
 ## 8. Known limitations
 

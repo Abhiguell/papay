@@ -110,3 +110,15 @@
   .alert-actions { grid-template-columns: 1fr; }
   .sc-detail-head { flex-direction: column; }
 }
+
+/* Ransomware lock: the pop-up cannot be dismissed until the user decides. */
+.alert-backdrop.is-locked { background: rgba(60, 8, 12, .72); backdrop-filter: blur(3px); }
+.alert-locked { display: flex; align-items: center; gap: 8px; margin: -6px 0 14px; padding: 9px 12px; border-radius: 10px;
+  background: var(--red-50); color: #B42318; font-size: 12.5px; font-weight: 700; }
+.alert-locked svg { flex-shrink: 0; }
+.alert-modal.is-locked .alert-actions { grid-template-columns: 1fr; }
+.alert-logout { display: inline-flex; align-items: center; gap: 6px; margin: 10px auto 0; padding: 6px 10px; border: 0; border-radius: 8px;
+  background: none; color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.alert-modal .alert-logout { display: flex; }
+.alert-modal .alert-logout[hidden] { display: none; }
+.alert-logout:hover { color: var(--red); background: var(--red-50); }

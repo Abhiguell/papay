@@ -1,4 +1,4 @@
-// Automatic security alert pop-up on the Papay homepage.
+// Security alert pop-up (Papay).
 //
 // * New events arrive through Supabase Realtime (INSERT on security_events,
 //   filtered to the signed-in user; RLS applies to Realtime too). If Realtime is
@@ -7,16 +7,26 @@
 //   database, so it does not come back after a refresh. Events that arrived
 //   while the user was away are shown after the next login.
 // * Several events are shown one after another (queue, oldest first).
-// * Ransomware events carry a ransom note with a Pay Ransom button that pays
-//   with the user's virtual Papay balance (pay_simulation_ransom RPC).
+// * LOCK MODE (ransomware): while a ransomware incident is active, unpaid and
+//   not yet answered, the pop-up locks Papay like a real ransom screen. It
+//   cannot be closed (no X, no Escape, no click outside) and comes back on every
+//   Papay page and after a refresh. The user can only "Pay Ransom" (virtual
+//   balance) or "Jangan bayar" (acknowledge). It unlocks by itself when the
+//   admin resolves or stops the simulation. Logout and the SIMULASI label stay
+//   visible, and only the Papay UI is locked: nothing is frozen server-side.
 import { supabase, friendlyError, config } from "./supabase.js";
 import { $, escapeHtml, formatDateTime, formatIDR, icon, toast } from "./ui.js";
 import {
-  acknowledge, affectedItemsList, canPayRansom, fetchSecurityEvents, markDisplayed, payRansom,
-  severityBadge, simBadge, statusLabel, TYPE_LABEL,
+  acknowledge, affectedItemsList, canPayRansom, fetchLockingEvent, fetchSecurityEvent, fetchSecurityEvents,
+  isLocking, markDisplayed, payRansom, severityBadge, simBadge, statusLabel, TYPE_LABEL,
 } from "./security-events.js";
 
-export function initSecurityAlerts({ user, onBalance, onChange } = {}) {
+/**
+ * @param {object} opts
+ * @param {boolean} opts.showNew  show the regular pop-up for new events (homepage only);
+ *                                the ransomware lock is enforced on every page regardless.
+ */
+export function initSecurityAlerts({ user, onBalance, onChange, showNew = true } = {}) {
   const queue = [];
   const seen = new Set();
   let showing = false;
@@ -27,6 +37,7 @@ export function initSecurityAlerts({ user, onBalance, onChange } = {}) {
     for (const e of events) {
       // RLS already limits rows to this user; check again before showing anything.
       if (!e || e.user_id !== user.id || !e.is_simulation || e.displayed_at || e.acknowledged_at || seen.has(e.id)) continue;
+      if (!showNew && !isLocking(e)) continue;
       seen.add(e.id);
       queue.push(e);
     }
@@ -35,23 +46,44 @@ export function initSecurityAlerts({ user, onBalance, onChange } = {}) {
   };
 
   const poll = async () => {
-    try { enqueue(await fetchSecurityEvents({ pendingOnly: true, limit: 10 })); } catch { /* next tick */ }
+    try {
+      // An active ransomware lock wins, even if it was already shown before.
+      if (!showing) {
+        const lock = await fetchLockingEvent();
+        if (lock && lock.user_id === user.id) return show(lock);
+      }
+      enqueue(await fetchSecurityEvents({ pendingOnly: true, limit: 10 }));
+    } catch { /* next tick */ }
   };
   const startPolling = () => {
     if (pollTimer) return;
     pollTimer = setInterval(poll, config.alertPollMs);
   };
 
-  function next() {
-    const e = queue.shift();
-    if (!e) { showing = false; return; }
+  function show(e) {
     showing = true;
-    // Persist "shown" first, so a refresh never shows the same incident again.
-    markDisplayed(e.id).catch(() => {});
-    openAlert(e, { onBalance, onChange, done: () => { onChange?.(); setTimeout(next, 250); } });
+    seen.add(e.id);
+    // Persist "shown" first, so a refresh never shows the same incident again
+    // (a ransomware lock still comes back until it is answered).
+    if (!e.displayed_at) markDisplayed(e.id).catch(() => {});
+    openAlert(e, { onBalance, done: () => { onChange?.(); setTimeout(next, 250); } });
   }
 
-  // Realtime first; fall back to polling when it is disabled or does not connect.
+  function next() {
+    const e = queue.shift();
+    if (!e) { showing = false; poll(); return; }
+    show(e);
+  }
+
+  // Other pages only enforce an existing lock: check on load and when the tab
+  // becomes visible again, without keeping a connection or a timer open.
+  if (!showNew) {
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+    poll();
+    return;
+  }
+
+  // Homepage: Realtime first; fall back to polling when it is disabled or does not connect.
   if (config.alertsRealtime) {
     let connected = false;
     channel = supabase
@@ -68,17 +100,19 @@ export function initSecurityAlerts({ user, onBalance, onChange } = {}) {
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   window.addEventListener("pagehide", () => { clearInterval(pollTimer); if (channel) supabase.removeChannel(channel); });
-  poll(); // pending events from while the user was away
+  poll(); // active lock, or pending events from while the user was away
 }
 
 // --------------------------------------------------------------------- modal
 function openAlert(e, { onBalance, done }) {
+  let locked = isLocking(e);
   const prevFocus = document.activeElement;
   const wrap = document.createElement("div");
   wrap.className = "alert-backdrop";
   wrap.innerHTML = `<section class="alert-modal ${e.simulation_type === "ransomware" ? "alert-modal--ransom" : ""}" role="alertdialog" aria-modal="true"
       aria-labelledby="alert-title" aria-describedby="alert-message" data-incident="${escapeHtml(e.incident_id)}">
     <button type="button" class="alert-close" data-later aria-label="Tutup, lihat nanti di Pusat Keamanan">${icon("x", 20)}</button>
+    <p class="alert-locked" data-locked-banner>${icon("lock", 16)} Papay terkunci (simulasi). Pilih salah satu tindakan di bawah.</p>
     <div class="alert-top">
       <span class="alert-icon">${icon(e.simulation_type === "ransomware" ? "file-lock" : "shield-alert", 30)}</span>
       <p class="alert-kicker">SECURITY ALERT</p>
@@ -96,9 +130,10 @@ function openAlert(e, { onBalance, done }) {
     <p class="alert-error" role="alert" hidden></p>
     <div class="alert-actions">
       <button type="button" class="btn btn-outline" data-details>${icon("file-search", 18)} View Details</button>
-      <button type="button" class="btn btn-primary" data-ack>${icon("circle-check", 18)} Acknowledge</button>
+      <button type="button" class="btn btn-primary" data-ack>${icon("circle-check", 18)} <span data-ack-label>Acknowledge</span></button>
     </div>
     <p class="alert-foot">${icon("info", 14)} Ini simulasi terkendali (${escapeHtml(TYPE_LABEL[e.simulation_type] || "")}). Akun, file, dan saldo Anda tidak benar-benar disusupi.</p>
+    <button type="button" class="alert-logout" data-logout data-lock-only>${icon("log-out", 14)} Logout</button>
   </section>`;
   document.body.appendChild(wrap);
   document.body.classList.add("no-scroll");
@@ -107,10 +142,24 @@ function openAlert(e, { onBalance, done }) {
   const err = $(".alert-error", wrap);
   const showError = (m) => { err.textContent = m; err.hidden = false; };
 
+  // Locked: only Pay Ransom / "Jangan bayar" (+ Logout). Unlocked: normal pop-up.
+  const applyLock = () => {
+    modal.classList.toggle("is-locked", locked);
+    wrap.classList.toggle("is-locked", locked);
+    $("[data-later]", wrap).hidden = locked;
+    $("[data-details]", wrap).hidden = locked;
+    $("[data-locked-banner]", wrap).hidden = !locked;
+    $("[data-lock-only]", wrap).hidden = !locked;
+    $("[data-ack-label]", wrap).textContent = locked ? "Jangan bayar" : "Acknowledge";
+  };
+  applyLock();
+
   let closed = false;
+  let lockTimer = null;
   const close = () => {
     if (closed) return;
     closed = true;
+    clearInterval(lockTimer);
     wrap.classList.remove("is-open");
     document.body.classList.remove("no-scroll");
     document.removeEventListener("keydown", onKey);
@@ -119,9 +168,9 @@ function openAlert(e, { onBalance, done }) {
     done();
   };
 
-  // Focus trap + Escape = "later" (the event stays in the Security Center).
+  // Focus trap; Escape closes only when not locked ("later": the event stays in the Security Center).
   const onKey = (ev) => {
-    if (ev.key === "Escape") return close();
+    if (ev.key === "Escape") { ev.preventDefault(); if (!locked) close(); return; }
     if (ev.key !== "Tab") return;
     const f = [...modal.querySelectorAll("button:not([disabled]), a[href]")].filter((n) => !n.hidden && n.offsetParent !== null);
     if (!f.length) return;
@@ -129,10 +178,25 @@ function openAlert(e, { onBalance, done }) {
     else if (!ev.shiftKey && document.activeElement === f.at(-1)) { ev.preventDefault(); f[0].focus(); }
   };
   document.addEventListener("keydown", onKey);
-  setTimeout(() => $("[data-ack]", wrap).focus(), 50);
+  setTimeout(() => ($("[data-pay]", wrap) || $("[data-ack]", wrap)).focus(), 50);
 
-  $("[data-later]", wrap).addEventListener("click", close);
+  // While locked, check whether the admin resolved/stopped the simulation.
+  if (locked) {
+    lockTimer = setInterval(async () => {
+      try {
+        const fresh = await fetchSecurityEvent(e.incident_id);
+        if (fresh && !isLocking(fresh)) {
+          clearInterval(lockTimer);
+          toast(fresh.status === "stopped" ? "Simulasi dihentikan oleh admin. Papay terbuka kembali." : "Insiden simulasi diselesaikan. Papay terbuka kembali.", "info", 5000);
+          close();
+        }
+      } catch { /* keep the lock; try again */ }
+    }, config.alertPollMs);
+  }
+
+  $("[data-later]", wrap).addEventListener("click", () => { if (!locked) close(); });
   $("[data-details]", wrap).addEventListener("click", () => {
+    if (locked) return;
     close();
     window.location.href = `security-center.html?incident=${encodeURIComponent(e.incident_id)}`;
   });
@@ -141,14 +205,22 @@ function openAlert(e, { onBalance, done }) {
     btn.disabled = true;
     try {
       await acknowledge(e.id);
-      toast("Peringatan dikonfirmasi. Detail tetap ada di Pusat Keamanan.", "success");
+      toast(locked ? "Anda memilih tidak membayar: langkah yang tepat. Detail ada di Pusat Keamanan." : "Peringatan dikonfirmasi. Detail tetap ada di Pusat Keamanan.", "success", 5000);
+      locked = false;
       close();
     } catch (ex) {
       btn.disabled = false;
       showError(friendlyError(ex));
     }
   });
-  if (e.simulation_type === "ransomware") bindRansom(wrap, e, { onBalance, showError });
+  if (e.simulation_type === "ransomware") {
+    bindRansom(wrap, e, {
+      onBalance,
+      showError,
+      // Paying answers the ransom note: unlock and show the normal actions.
+      onPaid: () => { locked = false; clearInterval(lockTimer); applyLock(); },
+    });
+  }
 }
 
 function payArea(e) {

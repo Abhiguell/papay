@@ -34,10 +34,13 @@ select t.fails($$select private.set_user_role('bob@papay.test', 'admin')$$, 'per
 select t.ok((select role from public.profiles where id = auth.uid()) = 'user', 'user can read own role');
 select t.ok((select count(*) from public.profiles) = 1, 'user still sees only own profile');
 
--- Admin functions refuse normal users
-select t.fails($$select public.admin_overview()$$, 'khusus admin', 'user cannot read admin overview');
-select t.fails($$select public.admin_list_users()$$, 'khusus admin', 'user cannot list users');
-select t.fails($$select public.admin_recent_audit()$$, 'khusus admin', 'user cannot read audit log via rpc');
+-- Admin functions refuse normal users (the refusal is returned, so it can be logged)
+select t.ok((public.admin_overview() -> 'error' ->> 'code') = 'forbidden', 'user cannot read admin overview');
+select t.ok(not (public.admin_overview() ? 'total_users'), 'refusal carries no data');
+select t.ok((public.admin_list_users() -> 'error' ->> 'message') like '%khusus admin%', 'user cannot list users');
+select t.ok((public.admin_recent_audit() -> 'error' ->> 'code') = 'forbidden', 'user cannot read audit log via rpc');
+select t.ok((public.admin_security_attempts() -> 'error' ->> 'code') = 'forbidden', 'user cannot read the attempt log');
+select t.fails($$select * from public.security_attempts$$, 'permission denied', 'user cannot read security_attempts table');
 select t.fails($$select * from public.audit_log$$, 'permission denied', 'user cannot read audit_log table');
 select t.fails($$insert into public.audit_log (action) values ('forged.entry')$$, 'permission denied', 'user cannot forge audit entries');
 
@@ -120,7 +123,17 @@ reset role;
 update public.profiles set account_status = 'suspended' where id = '11111111-1111-1111-1111-111111111111';
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111111111"}', false);
-select t.fails($$select public.admin_overview()$$, 'khusus admin', 'suspended admin denied');
+select t.ok((public.admin_overview() -> 'error' ->> 'code') = 'forbidden', 'suspended admin denied');
+
+-- Every denied admin call above was logged with the caller's ID and email.
+reset role;
+select t.ok((select sum(attempts) from public.security_attempts
+              where action = 'admin.function_denied' and email = 'bob@papay.test') >= 5, 'bob''s admin attempts logged and counted');
+select t.ok((select count(*) from public.security_attempts
+              where action = 'admin.function_denied' and email = 'bob@papay.test') = 1, 'repeats in the same hour share one row');
+select t.ok(exists (select 1 from public.security_attempts
+                     where action = 'admin.function_denied' and user_id = '11111111-1111-1111-1111-111111111111'),
+            'suspended admin attempt logged');
 
 -- Anonymous
 reset role;

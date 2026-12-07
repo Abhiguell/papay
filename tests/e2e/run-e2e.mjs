@@ -144,6 +144,18 @@ async function newPage(viewport = { width: 390, height: 844 }) {
   });
   await ctx.route("https://fonts.gstatic.com/**", (r) => r.abort());
   const page = await ctx.newPage();
+  // Papay pages bind their buttons asynchronously and mark <body class="is-loaded">
+  // when ready. Wait for it after every navigation so clicks never race the init.
+  const ready = () => page.waitForSelector("body.is-loaded", { timeout: 10000 }).catch(() => {});
+  const isPapay = () => page.url().startsWith(BASE);
+  for (const method of ["goto", "reload"]) {
+    const original = page[method].bind(page);
+    page[method] = async (...args) => {
+      const res = await original(...args);
+      if (isPapay()) await ready();
+      return res;
+    };
+  }
   page.on("console", (m) => m.type() === "error" && consoleErrors.push(`[${currentStep}] ${page.url()}: ${m.text()}`));
   page.on("pageerror", (e) => consoleErrors.push(`[${currentStep}] ${page.url()}: ${e.message}`));
   return page;
@@ -392,6 +404,8 @@ await step("wallet page: withdraw Rp 25.000 and filter balance history", async (
   await page.click("[data-filter=credit]");
   await page.waitForFunction(() => document.querySelectorAll("#balance-history .tx-row").length === 1);
   await page.click("#withdraw-btn");
+  // The sheet focuses its first field after 60 ms; typing earlier can land in the wrong field.
+  await page.waitForFunction(() => document.activeElement?.closest?.(".sheet"));
   await page.fill("#wd-acc", "1234567890");
   await page.fill("#wd-amount", "25000");
   await page.click(".sheet button[type=submit]");
@@ -536,7 +550,9 @@ await step("no horizontal overflow on any page at 360px", async () => {
   await login(m, "faris@papay.test", "BaruSekali456");
   for (const p of ["dashboard", "wallet", "history", "payment", "topup", "transfer", "profile", "settings", "notifications", "scan"]) {
     await m.goto(`${BASE}/pages/${p}.html`);
-    await m.waitForLoadState("networkidle");
+    // Not "networkidle": the homepage polls for security alerts.
+    await m.waitForSelector("body.is-loaded");
+    await m.evaluate(() => document.fonts.ready);
     const overflow = await m.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow <= 0, `${p} overflows by ${overflow}px`);
   }
@@ -571,12 +587,21 @@ await step("roles: tampering from the browser cannot escalate or read admin data
   expect(patch.status === 403, `role update should be denied, got ${patch.status}`);
   const consent = await apiAs(page, "/rest/v1/profiles?email=eq.faris%40papay.test", { method: "PATCH", body: JSON.stringify({ simulation_consent: true }) });
   expect(consent.status === 403, `direct consent write should be denied, got ${consent.status}`);
-  for (const fn of ["admin_overview", "admin_list_users", "admin_recent_audit"]) {
+  for (const fn of ["admin_overview", "admin_list_users", "admin_recent_audit", "admin_security_attempts"]) {
     const r = await apiAs(page, `/rest/v1/rpc/${fn}`, { method: "POST", body: "{}" });
-    expect(r.status === 403 && r.body.includes("khusus admin"), `${fn} should refuse a user, got ${r.status}`);
+    // The refusal is returned (not raised) so the attempt is logged.
+    const body = JSON.parse(r.body || "null");
+    expect(body?.error?.code === "forbidden" && r.body.includes("khusus admin") && !("total_users" in body),
+      `${fn} should refuse a user, got ${r.status} ${r.body.slice(0, 80)}`);
   }
   const audit = await apiAs(page, "/rest/v1/audit_log", { method: "GET" });
   expect(audit.status === 403, `audit_log should be unreadable, got ${audit.status}`);
+  const attemptsTable = await apiAs(page, "/rest/v1/security_attempts", { method: "GET" });
+  expect(attemptsTable.status === 403, `security_attempts should be unreadable, got ${attemptsTable.status}`);
+  const { rows: logged } = await pool.query(
+    "select attempts, ip, user_agent from public.security_attempts where action = 'admin.function_denied' and email = 'faris@papay.test'");
+  expect(logged.length === 1 && logged[0].attempts === 4, `4 attempts logged on one row, got ${JSON.stringify(logged)}`);
+  expect(logged[0].ip && /Edg|Chrome|HeadlessChrome/.test(logged[0].user_agent || ""), `IP and browser recorded: ${logged[0].ip} / ${logged[0].user_agent}`);
   // Forging the cached role in page memory/storage changes nothing server-side.
   await page.evaluate(() => { try { localStorage.setItem("role", "admin"); sessionStorage.setItem("role", "admin"); } catch {} });
   await page.goto(`${BASE}/pages/admin.html`);
@@ -596,6 +621,7 @@ await step("consent: user opts in to security simulations and back out", async (
   await waitToastMain(page, /ikut simulasi/);
   expect((await roleOf("faris@papay.test")).simulation_consent === true, "consent stored");
   await page.reload();
+  await page.waitForSelector("body.is-loaded"); // handlers are bound once the page has loaded
   await page.click("#open-simulation");
   expect(await page.isChecked("[data-consent]"), "consent persisted after reload");
   await page.click("[data-consent]");
@@ -634,6 +660,12 @@ await step("admin: promoted account sees the Admin Dashboard with real data", as
   await admin.selectOption("#f-consent", "true");
   await admin.waitForFunction(() => document.querySelectorAll("#admin-users-body tr").length === 1 && document.querySelector("#admin-users-body").textContent.includes("bob@papay.test"));
   await admin.selectOption("#f-consent", "");
+  await admin.waitForSelector("#admin-attempts tr[data-attempt='admin.function_denied']");
+  const attemptRow = await admin.locator("#admin-attempts tr[data-attempt='admin.function_denied']").innerText();
+  expect(attemptRow.includes("Akun non-admin memanggil fungsi admin") && attemptRow.includes("faris@papay.test") && attemptRow.includes("4×"),
+    `attempt log shows who, what and how often: ${attemptRow.replace(/\s+/g, " ")}`);
+  await admin.locator("#admin-attempts").scrollIntoViewIfNeeded();
+  await shot(admin, "33-admin-attempts");
   await admin.waitForSelector("#admin-audit .admin-audit li");
   expect((await admin.locator("#admin-audit").innerText()).includes("Pengguna menyetujui simulasi"), "audit log shown");
   await admin.evaluate(() => document.fonts.ready);
@@ -709,7 +741,23 @@ await step("lab: a normal Papay user cannot sign in to the Security Lab", async 
   expect(/admins/i.test(await p.locator("#login .form-error").innerText()), "explains admin-only access");
   const r = await labApi(p, "GET", "/stats");
   expect(r.status === 401, `no lab session for users (got ${r.status})`);
+  const { rows } = await pool.query(
+    "select source, ip from public.security_attempts where action = 'lab.signin_not_admin' and email = 'bob@papay.test'");
+  expect(rows.length === 1 && rows[0].source === "lab" && rows[0].ip, `bob's Security Lab sign-in attempt logged: ${JSON.stringify(rows)}`);
   await p.context().close();
+});
+
+await step("attempts: forged gateway requests are logged by IP", async () => {
+  const url = `http://127.0.0.1:${API_PORT}/functions/v1/security-lab-gateway`;
+  for (let i = 0; i < 3; i++) {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": "attacker-script/1.0",
+      "X-Lab-Timestamp": String(Math.floor(Date.now() / 1000)), "X-Lab-Nonce": "f".repeat(32), "X-Lab-Signature": "0".repeat(64) },
+      body: JSON.stringify({ action: "list_targets" }) });
+    expect(res.status === 401, `forged request refused (${res.status})`);
+  }
+  const { rows } = await pool.query("select attempts, user_id, user_agent, ip from public.security_attempts where action = 'gateway.forged_signature'");
+  expect(rows.length === 1 && rows[0].attempts === 3 && rows[0].user_id === null && rows[0].user_agent === "attacker-script/1.0" && rows[0].ip,
+    `3 forged requests on one row: ${JSON.stringify(rows)}`);
 });
 
 await step("lab: admin signs in and sees eligible targets only", async () => {
@@ -837,7 +885,11 @@ await step("payment: Bob pays a simulated ransom from his virtual Papay wallet, 
   const faris = await newPage();
   await login(faris, "faris@papay.test", "BaruSekali456");
   const steal = await apiAs(faris, "/rest/v1/rpc/pay_simulation_ransom", { method: "POST", body: JSON.stringify({ p_incident_id: paidId, p_idempotency_key: "faris-steal-1" }) });
-  expect(steal.status !== 200 && steal.body.includes("tidak ditemukan"), "another user cannot pay bob's incident");
+  expect(JSON.parse(steal.body)?.error?.code === "forbidden" && steal.body.includes("tidak ditemukan"), "another user cannot pay bob's incident");
+  const { rows: stealLog } = await pool.query(
+    "select details from public.security_attempts where action = 'ransom.other_user_payment' and email = 'faris@papay.test'");
+  expect(stealLog.length === 1 && stealLog[0].details.incident_id === paidId, "the attempt is logged with Faris's account and the incident");
+  expect((await pool.query("select count(*)::int n from public.transactions where incident_id = $1", [paidId])).rows[0].n === 1, "no extra payment");
   await faris.context().close();
 
   // The Lab reads the payment back and marks the five synthetic documents recovered.
@@ -913,27 +965,67 @@ await step("popup: events received while offline show after login, one at a time
   await bob.context().close();
 });
 
-await step("popup: View Details opens the incident in the Security Center", async () => {
+const lockedFor = (p, id, timeout = 15000) => p.waitForSelector(`.alert-modal.is-locked[data-incident="${id}"]`, { timeout });
+const expectLocked = async (p, label) => {
+  expect(await p.locator(".alert-modal [data-later]").isHidden(), `${label}: no close button`);
+  expect(await p.locator(".alert-modal [data-details]").isHidden(), `${label}: no View Details while locked`);
+  expect(await p.locator(".alert-modal [data-pay]").isVisible(), `${label}: Pay Ransom offered`);
+  expect((await p.locator(".alert-modal [data-ack]").innerText()).includes("Jangan bayar"), `${label}: "Jangan bayar" offered`);
+  expect(await p.locator(".alert-modal [data-logout]").isVisible(), `${label}: Logout stays available`);
+  expect((await p.locator(".alert-modal").innerText()).includes("SIMULASI"), `${label}: labelled SIMULASI`);
+};
+
+await step("lock: ransomware locks Papay on every page until the admin stops it", async () => {
   const bob = await newPage();
   await login(bob, "bob@papay.test", "Rahasia123");
   const id = await startSim("ransomware", { ransom_amount: 20000 });
-  await popupFor(bob, id);
+  await lockedFor(bob, id);
+  await expectLocked(bob, "dashboard");
   const note = await bob.locator(".alert-modal .ransom-note").innerText();
   expect(note.includes("RANSOM NOTE") && (note.match(/Terenkripsi \(simulasi\)/g) || []).length === 5, "ransom note lists five encrypted synthetic documents");
-  await bob.click(".alert-modal [data-details]");
-  await bob.waitForURL(`**/security-center.html?incident=${id}`);
+  await bob.keyboard.press("Escape");
+  await bob.mouse.click(5, 5); // outside the pop-up
+  await bob.waitForTimeout(600);
+  expect(await bob.locator(".alert-modal").count() === 1, "Escape and clicking outside do not close it");
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "52-lock-mobile");
+  // Navigating or refreshing does not escape the lock.
+  await bob.goto(`${BASE}/pages/history.html`);
+  await lockedFor(bob, id);
+  await bob.reload();
+  await lockedFor(bob, id);
+  // The admin stops the simulation: Papay unlocks by itself, no refresh.
+  await labApi(lab, "POST", `/simulations/${id}/transition`, { to: "stopped" });
+  await bob.waitForSelector(".alert-modal", { state: "detached", timeout: 15000 });
+  await bob.goto(`${BASE}/pages/security-center.html?incident=${id}`);
   await bob.waitForSelector(`.sc-detail[data-incident="${id}"]`);
   const detail = await bob.locator(".sc-detail").innerText();
-  for (const part of ["SIMULASI", "Ini simulasi terkendali", "Apa yang terjadi", "Mengapa peringatan ini muncul", "Timeline", "Tindakan pertahanan yang disarankan", "Pay Ransom"]) {
+  for (const part of ["SIMULASI", "Ini simulasi terkendali", "Apa yang terjadi", "Mengapa peringatan ini muncul", "Timeline", "Tindakan pertahanan yang disarankan", "Simulasi sudah selesai"]) {
     expect(detail.includes(part), `detail shows "${part}"`);
   }
   await bob.evaluate(() => document.fonts.ready);
   await shot(bob, "52-security-center-detail");
-  // Stop it from the Lab: the incident can no longer be paid and documents recover.
-  await labApi(lab, "POST", `/simulations/${id}/transition`, { to: "stopped" });
+  await bob.waitForTimeout(3000);
+  expect(await bob.locator(".alert-modal").count() === 0, "no lock after the simulation ended");
+  await bob.context().close();
+});
+
+await step("lock: choosing \"Jangan bayar\" unlocks without paying", async () => {
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  const before = await balanceText(bob);
+  const id = await startSim("ransomware", { ransom_amount: 15000 });
+  await lockedFor(bob, id);
+  await bob.click(".alert-modal [data-ack]");
+  await bob.waitForSelector(".alert-modal", { state: "detached" });
+  const e = await eventRow(id);
+  expect(e.acknowledged_at && e.payment_status === "unpaid", "acknowledged, not paid");
+  expect((await balanceText(bob)) === before, "balance unchanged");
   await bob.reload();
-  await bob.waitForSelector(".sc-detail");
-  expect((await bob.locator(".sc-detail").innerText()).includes("Simulasi sudah selesai"), "finished incidents offer no payment");
+  await bob.waitForSelector("body.is-loaded");
+  await bob.waitForTimeout(4500);
+  expect(await bob.locator(".alert-modal").count() === 0, "stays unlocked after refresh");
+  await labApi(lab, "POST", `/simulations/${id}/transition`, { to: "stopped" });
   await bob.context().close();
 });
 
@@ -943,7 +1035,8 @@ await step("popup: Pay Ransom pays from the virtual wallet and updates the balan
   await login(bob, "bob@papay.test", "Rahasia123");
   const before = await balanceText(bob);
   const id = await startSim("ransomware", { ransom_amount: POPUP_RANSOM });
-  await popupFor(bob, id);
+  await lockedFor(bob, id);
+  await expectLocked(bob, "before paying");
   await bob.click(".alert-modal [data-pay]");
   await bob.click(".alert-modal [data-confirm-pay]");
   await bob.waitForSelector(".alert-modal .ransom-paid");
@@ -959,6 +1052,9 @@ await step("popup: Pay Ransom pays from the virtual wallet and updates the balan
   expect(e.payment_status === "paid" && e.affected_items.every((i) => i.status === "recovered"), "incident paid in Supabase");
   const tx = (await pool.query("select * from public.transactions where incident_id = $1", [id])).rows;
   expect(tx.length === 1 && tx[0].description === "Ransomware Simulation Payment" && tx[0].status === "completed_simulation", "one ledger entry");
+  // Paying answers the note: the pop-up unlocks and offers the normal actions.
+  expect(await bob.locator(".alert-modal.is-locked").count() === 0, "unlocked after paying");
+  expect((await bob.locator(".alert-modal [data-ack]").innerText()).includes("Acknowledge"), "normal Acknowledge after paying");
   await bob.click(".alert-modal [data-ack]");
   await bob.waitForSelector(".alert-modal", { state: "detached" });
   await bob.context().close();

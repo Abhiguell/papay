@@ -73,12 +73,24 @@ select t.fails($$insert into public.security_events (incident_id, user_id, simul
 -- ---------------------------------------------------------------------------
 -- RLS: owners only
 -- ---------------------------------------------------------------------------
+reset role;
+-- Bob learns the real ID of Carol's event (e.g. from a screenshot) and tries to use it.
+select id as carol_event from public.security_events where incident_id = 'SIM-2026-001' \gset
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"22222222-2222-2222-2222-222222222222"}', false);
 select t.ok((select count(*) from public.security_events) = 0, 'bob sees no events of carol');
-select t.fails(format('select public.acknowledge_security_event(%L)', (select id from public.security_events where incident_id = 'SIM-2026-001')),
-               'tidak ditemukan', 'bob cannot acknowledge carol''s event');
-select t.fails($$select public.pay_simulation_ransom('SIM-2026-001', 'bob-pays-carol-1')$$, 'tidak ditemukan', 'bob cannot pay carol''s incident');
+select t.ok((public.acknowledge_security_event(:'carol_event') -> 'error' ->> 'code') = 'forbidden', 'bob cannot acknowledge carol''s event');
+select t.ok((public.mark_security_event_displayed(:'carol_event') -> 'error' ->> 'code') = 'forbidden', 'bob cannot mark carol''s event');
+select t.ok((public.pay_simulation_ransom('SIM-2026-001', 'bob-pays-carol-1') -> 'error' ->> 'code') = 'forbidden', 'bob cannot pay carol''s incident');
+select t.fails($$select public.pay_simulation_ransom('SIM-2026-999', 'bob-pays-none-1')$$, 'tidak ditemukan', 'unknown incident is just not found');
+reset role;
+select t.ok((select count(*) from public.security_attempts
+              where user_id = '22222222-2222-2222-2222-222222222222' and email = 'bob@papay.test'
+                and action in ('event.other_user_acknowledge', 'event.other_user_access', 'ransom.other_user_payment')) = 3,
+            'all three attempts on carol''s incident logged with bob''s ID and email');
+select t.ok(not exists (select 1 from public.security_attempts where details ->> 'incident_id' = 'SIM-2026-999'), 'typos are not logged as attacks');
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"22222222-2222-2222-2222-222222222222"}', false);
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111111111"}', false);
 select t.ok((select count(*) from public.security_events) = 0, 'admin cannot read users'' events directly');
 select t.ok((public.admin_overview() ->> 'security_incidents')::int = 2, 'admin overview counts incidents');

@@ -27,6 +27,7 @@ function fakeDeps(overrides = {}) {
       if (fn === "lab_ingest_security_event") return { data: { accepted: true, duplicate: false, id: "e1" } };
       if (fn === "lab_update_event_status") return { data: { updated: true } };
       if (fn === "lab_get_event_status") return { data: [] };
+      if (fn === "lab_record_attempt") return { data: null };
       return { error: { message: "unexpected" } };
     },
     ...overrides,
@@ -61,8 +62,26 @@ test("wrong secret, tampered body and missing headers are rejected before any da
     const deps = fakeDeps();
     const res = await handleGatewayRequest(req, deps);
     assert.equal(res.status, 401);
-    assert.equal(deps.calls.length, 0, "no rpc before authentication");
+    // The only database call is the attempt log entry; nothing the request asked for runs.
+    assert.deepEqual(deps.calls.map(([fn]) => fn), ["lab_record_attempt"]);
+    assert.match(deps.calls[0][1].p_action, /^gateway\.(unsigned_request|forged_signature)$/);
   }
+});
+
+test("rejected requests are logged with the caller's IP and browser", async () => {
+  const deps = fakeDeps();
+  const req = await signed({ action: "list_targets" }, { secret: "x".repeat(40) });
+  const headers = { "x-forwarded-for": "198.51.100.7, 10.0.0.1", "user-agent": "curl/8.4" };
+  const withMeta = { ...req, header: (h) => headers[h.toLowerCase()] ?? req.header(h) };
+  await handleGatewayRequest(withMeta, deps);
+  const [, args] = deps.calls.find(([fn]) => fn === "lab_record_attempt");
+  assert.deepEqual([args.p_action, args.p_ip, args.p_user_agent], ["gateway.forged_signature", "198.51.100.7", "curl/8.4"]);
+});
+
+test("a failing attempt log never changes the gateway's answer", async () => {
+  const deps = fakeDeps({ rpc: async () => { throw new Error("database down"); } });
+  const res = await handleGatewayRequest({ method: "POST", header: () => null, bodyText: "{}" }, deps);
+  assert.equal(res.status, 401);
 });
 
 test("stale timestamps are rejected", async () => {
@@ -93,10 +112,16 @@ test("verify_admin: admin accepted, user refused, bad token refused", async () =
   const ok = await handleGatewayRequest(await signed({ action: "verify_admin", params: { access_token: "valid-admin-token-xxxxxxxx" } }), fakeDeps());
   assert.equal(ok.status, 200);
   assert.equal(ok.body.data.is_admin, true);
-  const user = await handleGatewayRequest(await signed({ action: "verify_admin", params: { access_token: "valid-user-token-xxxxxxxxx" } }), fakeDeps());
+  const userDeps = fakeDeps();
+  const user = await handleGatewayRequest(await signed({ action: "verify_admin", params: { access_token: "valid-user-token-xxxxxxxxx" } }), userDeps);
   assert.equal(user.status, 403);
-  const bad = await handleGatewayRequest(await signed({ action: "verify_admin", params: { access_token: "forged-token-xxxxxxxxxxxx" } }), fakeDeps());
+  const logged = userDeps.calls.find(([fn]) => fn === "lab_record_attempt")[1];
+  assert.deepEqual([logged.p_action, logged.p_user], ["lab.signin_not_admin", "22222222-2222-2222-2222-222222222222"],
+    "non-admin sign-in attempt logged with the Papay user ID");
+  const badDeps = fakeDeps();
+  const bad = await handleGatewayRequest(await signed({ action: "verify_admin", params: { access_token: "forged-token-xxxxxxxxxxxx" } }), badDeps);
   assert.equal(bad.status, 401);
+  assert.equal(badDeps.calls.find(([fn]) => fn === "lab_record_attempt")[1].p_action, "lab.signin_invalid_session");
 });
 
 test("check_target accepts exactly one UUID", async () => {

@@ -340,7 +340,11 @@ async function boot() {
 
   const page = document.body.dataset.page;
   try {
-    if (PUBLIC[page]) return await PUBLIC[page]();
+    if (PUBLIC[page]) {
+      await PUBLIC[page]();
+      document.body.classList.add("is-loaded");
+      return;
+    }
     if (PRIVATE[page]) {
       const user = await auth.requireAuth();
       // Only admin-only pages wait for the role; elsewhere it loads in parallel
@@ -360,6 +364,11 @@ async function boot() {
       auth.bindLogout();
       await PRIVATE[page](user);
       document.body.classList.add("is-loaded");
+      // The homepage runs the full alert pop-up (see initDashboard). Every other
+      // page still enforces an active ransomware lock.
+      if (page !== "dashboard") {
+        import("./security-alerts.js").then(({ initSecurityAlerts }) => initSecurityAlerts({ user, showNew: false }));
+      }
     }
   } catch (err) {
     console.error(err);
