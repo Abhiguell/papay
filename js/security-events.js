@@ -7,7 +7,8 @@ import { supabase } from "./supabase.js";
 import { escapeHtml, formatDateTime, formatIDR, icon, newIdempotencyKey } from "./ui.js";
 
 const COLUMNS = "id, incident_id, user_id, simulation_type, title, message, severity, status, is_simulation, is_read, "
-  + "displayed_at, acknowledged_at, details, timeline, affected_items, ransom_amount, payment_status, paid_at, created_at";
+  + "displayed_at, acknowledged_at, details, timeline, affected_items, ransom_amount, payment_status, paid_at, created_at, "
+  + "attacker_indicators"; // fictional only; the real attacker is never readable by users
 
 export const TYPE_LABEL = {
   suspicious_login: "Login mencurigakan",

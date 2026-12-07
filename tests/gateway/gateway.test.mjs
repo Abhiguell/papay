@@ -28,6 +28,7 @@ function fakeDeps(overrides = {}) {
       if (fn === "lab_update_event_status") return { data: { updated: true } };
       if (fn === "lab_get_event_status") return { data: [] };
       if (fn === "lab_record_attempt") return { data: null };
+      if (fn === "lab_record_attacker") return { data: { recorded: true, attacker_verified: true } };
       return { error: { message: "unexpected" } };
     },
     ...overrides,
@@ -192,4 +193,36 @@ test("update_event_status and get_event_status validate input", async () => {
   const tooMany = Array.from({ length: 51 }, (_, i) => `SIM-2026-${String(i + 1).padStart(3, "0")}`);
   const bad2 = await handleGatewayRequest(await signed({ action: "get_event_status", params: { incident_ids: tooMany } }), fakeDeps());
   assert.equal(bad2.status, 400);
+});
+
+// ------------------------------------------------------------------ attack log
+test("deliver_event records the launching admin and fictional indicators separately", async () => {
+  const deps = fakeDeps();
+  const attacker = { alias: "ATK-7F3A", ip: "203.0.113.42", device: "Windows 10 · Chrome", location: "Kota fiktif" };
+  const res = await handleGatewayRequest(await signed({ action: "deliver_event",
+    params: event({ launched_by: "11111111-1111-1111-1111-111111111111", attacker }) }), deps);
+  assert.equal(res.status, 200);
+  const ingest = deps.calls.find(([fn]) => fn === "lab_ingest_security_event")[1];
+  assert.ok(!("launched_by" in ingest.p_event) && !("attacker" in ingest.p_event), "identity is not part of the victim's event");
+  const rec = deps.calls.find(([fn]) => fn === "lab_record_attacker")[1];
+  assert.deepEqual([rec.p_incident_id, rec.p_user_id, rec.p_admin, rec.p_indicators],
+    ["SIM-2026-001", BOB, "11111111-1111-1111-1111-111111111111", attacker]);
+});
+
+test("attacker fields are validated", async () => {
+  for (const over of [{ launched_by: "admin" }, { launched_by: ["11111111-1111-1111-1111-111111111111"] },
+    { attacker: { alias: "x".repeat(25) } }, { attacker: { email: "someone@example.com" } }, { attacker: "ATK" }]) {
+    const deps = fakeDeps();
+    const res = await handleGatewayRequest(await signed({ action: "deliver_event", params: event(over) }), deps);
+    assert.equal(res.status, 400, JSON.stringify(over));
+    assert.ok(!deps.calls.some(([fn]) => fn === "lab_record_attacker"));
+  }
+});
+
+test("no attacker is recorded when Papay refuses the event", async () => {
+  const deps = fakeDeps();
+  const rpc = deps.rpc;
+  deps.rpc = async (fn, args) => (fn === "lab_ingest_security_event" ? { data: { accepted: false, reason: "target_ineligible" } } : rpc(fn, args));
+  await handleGatewayRequest(await signed({ action: "deliver_event", params: event({ launched_by: "11111111-1111-1111-1111-111111111111" }) }), deps);
+  assert.ok(!deps.calls.some(([fn]) => fn === "lab_record_attacker"));
 });

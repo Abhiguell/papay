@@ -114,3 +114,15 @@ def test_payment_read_back_tolerates_outage(api, gateway):
     gateway.delivery_down = True
     r = api.get(f"/api/v1/simulations/{sim['id']}")
     assert r.status_code == 200 and r.get_json()["simulation"]["payment_status"] == "unpaid"
+
+
+def test_event_names_the_launching_admin_and_fictional_attacker(api, gateway):
+    from tests.conftest import ADMIN_ID
+    sim = start(api)
+    event = gateway.events[sim["id"]]
+    assert event["launched_by"] == ADMIN_ID
+    ind = event["attacker"]
+    assert set(ind) == {"alias", "ip", "device", "location"} and ind["alias"].startswith("ATK-")
+    assert ind["ip"].rsplit(".", 1)[0] in ("192.0.2", "198.51.100", "203.0.113"), "documentation-range IP only"
+    # Stable per simulation, and shown to the admin in the Lab too.
+    assert api.get(f"/api/v1/simulations/{sim['id']}").get_json()["simulation"]["attacker_indicators"] == ind

@@ -114,9 +114,17 @@ const ACTIONS = {
   // incident_id; Papay re-checks eligibility and refuses reassignment.
   async deliver_event(params, deps) {
     onlyKeys(params, ["incident_id", "user_id", "simulation_type", "title", "message", "severity", "status",
-                      "details", "affected_items", "ransom_amount"]);
+                      "details", "affected_items", "ransom_amount", "launched_by", "attacker"]);
     incident(params.incident_id);
     uuid(params.user_id, "user_id");
+    // Who launched it (admins only ever see this) and fictional indicators (the victim sees these).
+    if (params.launched_by !== undefined) uuid(params.launched_by, "launched_by");
+    const attacker = params.attacker ?? {};
+    if (typeof attacker !== "object" || Array.isArray(attacker)) throw new TypeError("attacker must be an object");
+    onlyKeys(attacker, ["alias", "ip", "device", "location"]);
+    for (const [k, max] of [["alias", 24], ["ip", 45], ["device", 60], ["location", 60]]) {
+      if (attacker[k] !== undefined) text(attacker[k], 1, max, k);
+    }
     oneOf(params.simulation_type, TYPES, "simulation_type");
     text(params.title, 3, 120, "title");
     text(params.message, 3, 500, "message");
@@ -147,7 +155,16 @@ const ACTIONS = {
     } else if (params.ransom_amount !== undefined && params.ransom_amount !== null) {
       throw new TypeError("only ransomware events have a ransom");
     }
-    return ok(await call(deps, "lab_ingest_security_event", { p_event: { ...params, details: d, affected_items: items } }));
+    const { launched_by: launchedBy, attacker: _attacker, ...event } = params;
+    const result = await call(deps, "lab_ingest_security_event", { p_event: { ...event, details: d, affected_items: items } });
+    if (result?.accepted && (launchedBy || Object.keys(attacker).length)) {
+      // Separate step so the incident itself never depends on it; Papay only
+      // stores the attacker if launched_by is an active admin.
+      await call(deps, "lab_record_attacker", {
+        p_incident_id: params.incident_id, p_user_id: params.user_id, p_admin: launchedBy ?? null, p_indicators: attacker,
+      });
+    }
+    return ok(result);
   },
 
   async update_event_status(params, deps) {

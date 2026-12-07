@@ -68,6 +68,7 @@ On Windows without bash, copy `js/env.example.js` to `js/env.js` and
    | `0006` | Security Lab gateway functions (service_role only), nonce table |
    | `0007` | `security_events`, event ingest/sync, acknowledge/display RPCs, virtual ransom payment |
    | `0008` | Log of suspicious attempts (`security_attempts`): who, IP, browser, when, what; admin view; 90-day retention |
+   | `0009` | Attack log of simulations: real attacker (admins only, `security_event_attackers`) and fictional indicators for the victim |
 
    ```bash
    npx supabase link --project-ref YOUR_PROJECT_REF
@@ -175,10 +176,10 @@ python -m http.server 5600 --directory security-lab
 
 | Suite | Command | Needs |
 |---|---|---|
-| Database (221 checks + concurrency) | `PGHOST=localhost PGPORT=5432 PGUSER=postgres tests/run-sql-tests.sh` | PostgreSQL 15+ with `psql` |
-| Gateway unit tests (14) | `node --test tests/gateway/gateway.test.mjs` | Node 20+ |
-| Lab API (47) | `cd lab-service && python -m pytest` | The lab venv |
-| End-to-end (51 journeys) | `cd tests/e2e && npm install && PGHOST=localhost PGPORT=5432 LAB_PYTHON=<venv python> node run-e2e.mjs` | PostgreSQL server (no `psql` needed), Playwright |
+| Database (262 checks + concurrency) | `PGHOST=localhost PGPORT=5432 PGUSER=postgres tests/run-sql-tests.sh` | PostgreSQL 15+ with `psql` |
+| Gateway unit tests (19) | `node --test tests/gateway/gateway.test.mjs` | Node 20+ |
+| Lab API (48) | `cd lab-service && python -m pytest` | The lab venv |
+| End-to-end (53 journeys) | `cd tests/e2e && npm install && PGHOST=localhost PGPORT=5432 LAB_PYTHON=<venv python> node run-e2e.mjs` | PostgreSQL server (no `psql` needed), Playwright |
 
 E2E notes: set `PW_CHANNEL=msedge` (or `chrome`) to use an installed browser. The suite
 runs the real Flask API and the real `gateway.js` against PostgreSQL; the mock has no

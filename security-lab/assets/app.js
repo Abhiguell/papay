@@ -349,7 +349,8 @@ async function detailView(id) {
         <div><dt>Status</dt><dd>${statusPill(sim.status)}</dd></div>
         <div><dt>Severity</dt><dd>${severityPill(sim.severity)}</dd></div>
         <div><dt>Target user ID</dt><dd class="mono">${esc(sim.target_user_id)}</dd></div>
-        <div><dt>Created by</dt><dd>${esc(sim.created_by_email)}</dd></div>
+        <div><dt>Launched by (real attacker)</dt><dd>${esc(sim.created_by_email)}</dd></div>
+        ${sim.attacker_indicators ? `<div><dt>Shown to victim (fictional)</dt><dd><span class="mono">${esc(sim.attacker_indicators.alias)}</span> · <span class="mono">${esc(sim.attacker_indicators.ip)}</span><small class="muted block">${esc(sim.attacker_indicators.device)} · ${esc(sim.attacker_indicators.location)}</small></dd></div>` : ""}
         <div><dt>Created</dt><dd>${esc(when(sim.created_at))}</dd></div>
         <div><dt>Started</dt><dd>${esc(when(sim.started_at))}</dd></div>
         <div><dt>Detected</dt><dd>${esc(when(sim.detected_at))}</dd></div>

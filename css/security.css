@@ -122,3 +122,4 @@
 .alert-modal .alert-logout { display: flex; }
 .alert-modal .alert-logout[hidden] { display: none; }
 .alert-logout:hover { color: var(--red); background: var(--red-50); }
+.sc-section p.small { font-size: 12.5px; margin-top: 8px; }

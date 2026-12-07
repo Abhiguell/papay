@@ -166,6 +166,25 @@ Admin starts simulation -> Lab re-checks target -> status 'running' + outbox row
 * **Dashboard indicators**: a shield button with a badge for unacknowledged alerts, and a
   "Keamanan Akun" card with the latest event.
 
+### Attack log of simulations (migration `0009`)
+
+Every simulated attack is listed for admins under **Admin Dashboard → Log penyerangan
+(simulasi)**: attack ID and type, the **real attacker** (the admin who launched it from the
+Security Lab: email + user ID), the victim, start time, status and outcome (paid, not
+paid, stopped, waiting for the victim).
+
+* The real attacker is stored in `security_event_attackers`, a table with no grants and no
+  policies for browser roles, so neither the Data API nor Realtime can expose it. Only
+  `admin_attack_log()` reads it, after an admin check that logs denied calls.
+* The gateway passes the Lab's `launched_by` (the admin verified at Lab sign-in) to
+  `lab_record_attacker`, which stores it **only if it is an active admin**: the attacker
+  cannot be spoofed. The first record is final; retries cannot rewrite it.
+* The victim sees only **fictional** attacker indicators in the Security Center ("Jejak
+  penyerang (fiktif)"): an alias such as `ATK-50BF`, an IP from the RFC 5737 documentation
+  ranges (never a real machine), a device and a location. They are derived from the
+  simulation ID, so they stay the same on every retry. The Lab shows the admin both: who
+  launched it and what the victim sees.
+
 ### Logging real attack attempts (migration `0008`)
 
 Real attempts to do something forbidden are recorded in `public.security_attempts` and

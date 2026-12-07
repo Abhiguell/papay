@@ -177,6 +177,10 @@ class SimulationEngine:
             "title": s["alert_title"], "message": s["papay"]["message"], "severity": sim["severity"], "status": "detected",
             "details": {k: s["papay"][k] for k in ("what_happened", "why_alert", "red_flags", "recommended_actions")},
             "affected_items": items,
+            # Real identity of the attacker = the admin who launched it (Papay shows it to admins only),
+            # plus fictional indicators the victim sees as training material.
+            "launched_by": sim["created_by_id"],
+            "attacker": scenarios.attacker_indicators(sim["id"], sim["simulation_type"]),
         }
         if sim["ransom_amount"]:
             payload["ransom_amount"] = sim["ransom_amount"]
@@ -309,6 +313,7 @@ class SimulationEngine:
             "WHERE simulation_id = ? ORDER BY id", (sim_id,))
         sim["allowed_transitions"] = [s for s in (NEXT.get(sim["status"]), "stopped" if sim["status"] in ACTIVE else None) if s]
         sim["is_simulation"] = True
+        sim["attacker_indicators"] = scenarios.attacker_indicators(sim["id"], sim["simulation_type"])
         return sim
 
     def list(self, status: str | None = None, search: str | None = None, limit: int = 50, offset: int = 0) -> dict:

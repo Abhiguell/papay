@@ -2,7 +2,7 @@
 // re-check the caller's role in the database; the page-level redirect in
 // app.js is only a convenience for non-admins.
 import { supabase, friendlyError, config } from "./supabase.js";
-import { $, $$, icon, escapeHtml, emptyState, formatDateTime, toast, hydrateIcons } from "./ui.js";
+import { $, $$, icon, escapeHtml, emptyState, formatDateTime, formatIDR, toast, hydrateIcons } from "./ui.js";
 
 const PAGE_SIZE = 20;
 const numberFmt = new Intl.NumberFormat("id-ID");
@@ -48,6 +48,45 @@ function shortAgent(ua) {
   const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS"
     : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
   return os ? `${browser} · ${os}` : browser;
+}
+
+// Attack log: every simulated attack with the REAL attacker (the admin who
+// launched it). Only admins ever receive this; victims see fictional indicators.
+const ATTACK_TYPES = { suspicious_login: "Login mencurigakan", phishing: "Phishing", unusual_transaction: "Transaksi tidak biasa", ransomware: "Ransomware" };
+const ATTACK_STATUS = { running: "Berjalan", detected: "Terdeteksi", contained: "Diisolasi", resolved: "Selesai", stopped: "Dihentikan" };
+
+function attackOutcome(a) {
+  if (a.simulation_type === "ransomware") {
+    if (a.payment_status === "paid") return badge(`Dibayar ${formatIDR(a.ransom_amount)}`, "failed");
+    if (a.acknowledged_at) return badge("Tidak dibayar", "success");
+    if (["resolved", "stopped"].includes(a.status)) return badge("Tidak dibayar", "neutral");
+    return badge("Menunggu keputusan korban", "pending");
+  }
+  return a.acknowledged_at ? badge("Dikonfirmasi korban", "success") : badge("Belum dikonfirmasi", "pending");
+}
+
+async function loadAttackLog() {
+  const box = $("#admin-attacks");
+  try {
+    const rows = await rpc("admin_attack_log", { p_limit: 50 });
+    $("#admin-attacks-count").textContent = rows.length ? `${fmtNum(rows.length)} serangan` : "";
+    box.innerHTML = rows.length
+      ? `<div class="admin-table-wrap"><table class="admin-table admin-attacks">
+          <thead><tr><th scope="col">Serangan</th><th scope="col">Penyerang (ID asli)</th><th scope="col">Korban</th><th scope="col">Mulai</th><th scope="col">Status</th><th scope="col">Hasil</th></tr></thead>
+          <tbody>${rows.map((a) => `<tr data-incident="${escapeHtml(a.incident_id)}">
+            <td data-label="Serangan"><div class="admin-user"><strong class="mono">${escapeHtml(a.incident_id)}</strong><small class="muted">${escapeHtml(ATTACK_TYPES[a.simulation_type] || a.simulation_type)}${a.attacker_indicators?.alias ? ` · alias ${escapeHtml(a.attacker_indicators.alias)}` : ""}</small></div></td>
+            <td data-label="Penyerang">${a.attacker_id
+              ? `<div class="admin-user"><strong>${escapeHtml(a.attacker_email || "–")}</strong><small class="muted mono" title="${escapeHtml(a.attacker_id)}">${escapeHtml(shortId(a.attacker_id))}</small></div>`
+              : '<span class="muted">Tidak tercatat</span>'}</td>
+            <td data-label="Korban"><div class="admin-user"><strong>${escapeHtml(a.victim_email || "–")}</strong><small class="muted mono" title="${escapeHtml(a.victim_id)}">${escapeHtml(shortId(a.victim_id))}</small></div></td>
+            <td data-label="Mulai">${escapeHtml(formatDateTime(a.started_at))}</td>
+            <td data-label="Status">${escapeHtml(ATTACK_STATUS[a.status] || a.status)}</td>
+            <td data-label="Hasil">${attackOutcome(a)}</td>
+          </tr>`).join("")}</tbody></table></div>`
+      : emptyState("shield-check", "Belum ada serangan simulasi", "Simulasi yang dijalankan dari Security Lab akan tercatat di sini beserta admin yang meluncurkannya.");
+  } catch (err) {
+    box.innerHTML = emptyState("circle-alert", "Gagal memuat log penyerangan", friendlyError(err));
+  }
 }
 
 async function loadAttempts() {
@@ -235,8 +274,8 @@ async function loadAudit() {
 
 export async function initAdmin() {
   bindUsers();
-  $("#admin-refresh").addEventListener("click", () => Promise.all([loadOverview(), loadUsers(), loadAudit(), loadAttempts()]));
-  await Promise.all([loadOverview(), loadUsers(), loadAttempts()]);
+  $("#admin-refresh").addEventListener("click", () => Promise.all([loadOverview(), loadUsers(), loadAudit(), loadAttackLog(), loadAttempts()]));
+  await Promise.all([loadOverview(), loadUsers(), loadAttackLog(), loadAttempts()]);
   await loadAudit(); // after listing users so the listing itself shows up
   hydrateIcons();
 }

@@ -147,3 +147,29 @@ def describe(sim_type: str) -> dict:
 
 def catalogue() -> list[dict]:
     return [describe(t) for t in TYPES]
+
+
+# Fictional attacker indicators shown to the victim as training material.
+# Deterministic per simulation (same ID -> same indicators). IP addresses come
+# only from the documentation ranges reserved by RFC 5737, so they never point
+# at a real machine.
+_DEVICES = {
+    "suspicious_login": ("Android 13 · Chrome Mobile", "Linux · Firefox", "Windows 11 · Edge"),
+    "phishing": ("Server email anonim", "VPS sewaan · Postfix", "Layanan email gratis"),
+    "unusual_transaction": ("Android 12 · aplikasi tidak resmi", "Emulator Android", "Windows 10 · Chrome"),
+    "ransomware": ("Windows Server 2019", "Linux · skrip otomatis", "Windows 10 · PowerShell"),
+}
+_LOCATIONS = ("Negara fiktif A", "Negara fiktif B", "Lokasi tidak diketahui (VPN)", "Kota fiktif")
+_RANGES = ("192.0.2", "198.51.100", "203.0.113")
+
+
+def attacker_indicators(sim_id: str, sim_type: str) -> dict:
+    import hashlib
+    h = hashlib.sha256(sim_id.encode()).digest()
+    devices = _DEVICES.get(sim_type, _DEVICES["suspicious_login"])
+    return {
+        "alias": f"ATK-{h[0]:02X}{h[1]:02X}",
+        "ip": f"{_RANGES[h[2] % len(_RANGES)]}.{1 + h[3] % 254}",
+        "device": devices[h[4] % len(devices)],
+        "location": _LOCATIONS[h[5] % len(_LOCATIONS)],
+    }

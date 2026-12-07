@@ -10,6 +10,18 @@ import { bindRansom, ransomNote } from "./security-alerts.js";
 
 const INCIDENT_RE = /^SIM-\d{4}-\d{3,6}$/;
 
+// Fictional attacker trace (training material). The real attacker identity is
+// admin-only and never reaches this page.
+function attackerTrace(ind) {
+  if (!ind || !ind.alias) return "";
+  const rows = [["Alias penyerang", ind.alias], ["Alamat IP", ind.ip], ["Perangkat", ind.device], ["Lokasi", ind.location]]
+    .filter(([, v]) => v);
+  return `<section class="sc-section" data-attacker-trace><h3>Jejak penyerang (fiktif)</h3>
+    <dl class="sc-facts sc-facts--trace">${rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd${k === "Alamat IP" || k === "Alias penyerang" ? ' class="mono"' : ""}>${escapeHtml(v)}</dd></div>`).join("")}</dl>
+    <p class="muted small">Jejak ini dibuat untuk latihan. Alamat IP berasal dari rentang khusus dokumentasi dan tidak menunjuk ke perangkat sungguhan. Di dunia nyata, jejak seperti ini dipakai tim keamanan sebagai petunjuk, bukan bukti identitas.</p>
+  </section>`;
+}
+
 export async function initSecurityCenter(user) {
   const incident = new URLSearchParams(location.search).get("incident");
   if (incident && INCIDENT_RE.test(incident)) return renderDetail(user, incident);
@@ -84,6 +96,7 @@ async function renderDetail(user, incidentId) {
       <section class="sc-section"><h3>Apa yang terjadi dalam simulasi</h3><p>${escapeHtml(d.what_happened || "-")}</p></section>
       <section class="sc-section"><h3>Mengapa peringatan ini muncul</h3><p>${escapeHtml(d.why_alert || "-")}</p></section>
       ${d.red_flags?.length ? `<section class="sc-section"><h3>Tanda bahaya</h3><ul class="sc-bullets">${d.red_flags.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul></section>` : ""}
+      ${attackerTrace(e.attacker_indicators)}
       ${e.simulation_type === "ransomware" ? `<section class="sc-section"><h3>Dokumen sintetis &amp; tebusan</h3>${ransomNote(e)}<p class="alert-error" role="alert" hidden></p></section>` : ""}
       <section class="sc-section"><h3>Timeline</h3>
         <ol class="sc-timeline">${timeline.map((t) => `<li><span class="sc-tl-dot"></span><div><strong>${escapeHtml(statusLabel(t.status))}</strong>

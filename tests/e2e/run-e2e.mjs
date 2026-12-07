@@ -899,6 +899,36 @@ await step("payment: Bob pays a simulated ransom from his virtual Papay wallet, 
   expect(items.length === 5 && items.every((t) => t.includes("Recovered") && t.includes("ransom payment")), "documents recovered by payment");
 });
 
+await step("attack log: admin sees the real attacker, the victim sees only a fictional trace", async () => {
+  const admin = await newPage({ width: 1366, height: 900 });
+  await login(admin, "faris@papay.test", "BaruSekali456");
+  await admin.goto(`${BASE}/pages/admin.html`);
+  await admin.waitForSelector(`#admin-attacks tr[data-incident="${paidId}"]`);
+  const row = (await admin.locator(`#admin-attacks tr[data-incident="${paidId}"]`).innerText()).replace(/\s+/g, " ");
+  expect(row.includes("faris@papay.test") && row.includes("bob@papay.test") && row.includes("Dibayar"),
+    `attack log row shows attacker, victim and outcome: ${row}`);
+  await admin.locator("#admin-attacks").scrollIntoViewIfNeeded();
+  await admin.evaluate(() => document.fonts.ready);
+  await shot(admin, "34-admin-attack-log");
+  await admin.context().close();
+
+  const bob = await newPage();
+  await login(bob, "bob@papay.test", "Rahasia123");
+  await bob.goto(`${BASE}/pages/security-center.html?incident=${paidId}`);
+  await bob.waitForSelector("[data-attacker-trace]");
+  const trace = await bob.locator("[data-attacker-trace]").innerText();
+  expect(/ATK-[0-9A-F]{4}/.test(trace) && /(192\.0\.2|198\.51\.100|203\.0\.113)\.\d+/.test(trace) && trace.includes("fiktif"), "fictional trace shown");
+  expect(!(await bob.locator("main").innerText()).includes("faris@papay.test"), "the real attacker is not shown to the victim");
+  const attackerTable = await apiAs(bob, "/rest/v1/security_event_attackers", { method: "GET" });
+  expect(attackerTable.status === 403, `victim cannot read attacker identities (${attackerTable.status})`);
+  const rows = JSON.parse((await apiAs(bob, `/rest/v1/security_events?select=*&incident_id=eq.${paidId}`, { method: "GET" })).body);
+  const farisId = await FARIS_ID();
+  expect(rows.length === 1 && !JSON.stringify(rows).includes(farisId), "the real attacker ID is not in the victim's own data");
+  await bob.evaluate(() => document.fonts.ready);
+  await shot(bob, "55-victim-attacker-trace");
+  await bob.context().close();
+});
+
 // =============================================================== Homepage pop-up + Security Center
 // The mock has no Realtime server, so these journeys exercise the polling
 // fallback (SECURITY_ALERTS_REALTIME=false, 2 s interval in env.js above).
@@ -925,7 +955,10 @@ await step("popup: appears automatically without refresh, only for the target us
   const text = await bob.locator(".alert-modal").innerText();
   expect(text.includes("SECURITY ALERT") && text.includes("SIMULASI") && text.includes(id), "alert content");
   expect(text.includes("Sedang") && text.includes("Terdeteksi"), "severity and status");
-  expect((await eventRow(id)).displayed_at, "display saved in the database");
+  // The pop-up saves displayed_at in the background as it opens; give it a moment.
+  let shown = null;
+  for (let i = 0; i < 20 && !shown; i++) { shown = (await eventRow(id)).displayed_at; if (!shown) await bob.waitForTimeout(250); }
+  expect(shown, "display saved in the database");
   await bob.evaluate(() => document.fonts.ready);
   await shot(bob, "50-popup-mobile");
   await faris.waitForTimeout(5000); // more than two polling rounds

@@ -21,6 +21,8 @@ out="$(run tests/sql/50_security_events_tests.sql || true)"; echo "$out"
 echo "$out" | grep -q "SECURITY EVENT TESTS PASSED" || { echo "SECURITY EVENT TESTS FAILED"; exit 1; }
 out="$(run tests/sql/60_security_attempts_tests.sql || true)"; echo "$out"
 echo "$out" | grep -q "SECURITY ATTEMPT TESTS PASSED" || { echo "SECURITY ATTEMPT TESTS FAILED"; exit 1; }
+out="$(run tests/sql/70_attack_log_tests.sql || true)"; echo "$out"
+echo "$out" | grep -q "ATTACK LOG TESTS PASSED" || { echo "ATTACK LOG TESTS FAILED"; exit 1; }
 
 # Concurrency: 10 parallel QRIS payments of Rp 30.000 against a Rp 100.000 balance.
 # Exactly 3 must succeed and the balance must end at Rp 10.000.

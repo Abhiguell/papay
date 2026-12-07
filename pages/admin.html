@@ -67,9 +67,14 @@
           </div>
         </div>
       </section>
+      <section class="card card-pad admin-section" aria-labelledby="admin-attacks-title">
+        <div class="section-head"><h2 id="admin-attacks-title">Log penyerangan (simulasi)</h2><span class="muted" id="admin-attacks-count"></span></div>
+        <p class="muted admin-note">Setiap serangan simulasi: penyerang sebenarnya (admin yang meluncurkan dari Security Lab), korban, waktu, status, dan hasil. Identitas penyerang hanya terlihat oleh admin; korban hanya melihat jejak penyerang fiktif.</p>
+        <div id="admin-attacks"></div>
+      </section>
       <section class="card card-pad admin-section" aria-labelledby="admin-attempts-title">
-        <div class="section-head"><h2 id="admin-attempts-title">Percobaan mencurigakan</h2><span class="muted" id="admin-attempts-count"></span></div>
-        <p class="muted admin-note">Akses terlarang yang ditolak sistem: siapa (akun, jika login), dari mana (IP dan browser), kapan, dan berapa kali. IP bisa disamarkan (VPN/Tor), jadi ini petunjuk, bukan bukti identitas. Hanya admin yang melihat, disimpan 90 hari.</p>
+        <div class="section-head"><h2 id="admin-attempts-title">Percobaan akses terlarang</h2><span class="muted" id="admin-attempts-count"></span></div>
+        <p class="muted admin-note">Serangan sungguhan yang ditolak sistem: siapa (akun, jika login), dari mana (IP dan browser), kapan, dan berapa kali. IP bisa disamarkan (VPN/Tor), jadi ini petunjuk, bukan bukti identitas. Hanya admin yang melihat, disimpan 90 hari.</p>
         <div id="admin-attempts"></div>
       </section>
       <section class="card card-pad admin-section" aria-labelledby="admin-audit-title">

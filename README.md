@@ -115,6 +115,7 @@ The three files in `supabase/migrations/` must run in order:
 | `…0006_security_lab_gateway.sql` | Functions for the Security Lab gateway (`lab_get_admin`, `lab_list_targets`, `lab_check_target`, nonce replay protection), executable by `service_role` only |
 | `…0007_security_events.sql` | `security_events` (RLS owner-only, Realtime), gateway ingest/status functions, `acknowledge_security_event`, `mark_security_event_displayed`, `pay_simulation_ransom` (virtual, atomic, once per incident); adds nullable `transactions.incident_id` and status `completed_simulation` |
 | `…0008_security_attempts.sql` | `security_attempts`: denied/suspicious attempts with user ID and email (when signed in), IP, browser, time, action and count; `admin_security_attempts` for the Admin Dashboard; 90-day retention. Admin functions and "someone else's incident" denials now return `{error: forbidden}` so the log survives |
+| `…0009_attack_log.sql` | Attack log of simulations: `security_event_attackers` (the admin who launched each attack; no browser access), `attacker_indicators` on `security_events` (fictional trace for the victim), `lab_record_attacker` (service_role, admins only can be recorded), `admin_attack_log` |
 
 **Option A: Supabase CLI**
 
@@ -269,7 +270,7 @@ add it to `connect-src` in `scripts/build-pages.py` and regenerate the pages.
 
 These need a local PostgreSQL 15+ server. They create a throwaway database, load a small
 stand-in for Supabase's `auth` schema and roles (`tests/sql/00_supabase_stub.sql`), apply
-the real migrations, and then run 221 assertions (5 files) plus a concurrency test:
+the real migrations, and then run 262 assertions (7 files) plus a concurrency test:
 
 ```bash
 PGHOST=localhost PGPORT=5432 PGUSER=postgres tests/run-sql-tests.sh
@@ -308,7 +309,7 @@ It runs every request inside PostgreSQL as the `authenticated` role with JWT cla
 so RLS and the RPC functions are enforced by the real database. Node is used only for
 tests; the app itself has no Node dependency. Screenshots go to `tests/screenshots/`.
 
-Covered journeys (51; the first 27 are the original wallet journeys, the rest cover roles, the Admin Dashboard, the Security Lab, event delivery, the pop-up, the Security Center and the virtual ransom payment; see docs/SECURITY_LAB.md): welcome, auth guard redirect, login validation and password toggle,
+Covered journeys (53; the first 27 are the original wallet journeys, the rest cover roles, the Admin Dashboard, the Security Lab, event delivery, the pop-up, the Security Center and the virtual ransom payment; see docs/SECURITY_LAB.md): welcome, auth guard redirect, login validation and password toggle,
 wrong-password message, register validation, register two users, duplicate email,
 top up, dashboard balance and hide/show, QRIS demo payment, QRIS from an uploaded QR
 image, transfer validation (self, unknown, insufficient), transfer, withdraw, history
